@@ -5,8 +5,8 @@ Option Explicit
 '   82_マッピング設定の入力（プロジェクトID～値/計算式）から
 '   INSERT DATA（project_id～mapping_group_id）を生成し、DBへ登録する
 '
-'   ※列は各シート1行目の見出し名で探す（見出しの * ＊ は無視）。
-'     列を挿入・移動しても、見出し名が同じなら動く。
+'   ※列の位置は固定（下の「列の位置」の定数）。
+'     シートの列を挿入・移動した場合は、定数を合わせて変更すること。
 '
 '   タグ名に「＊」（全角・半角どちらも可）が入っている場合は
 '   「＊」の部分を任意の文字列として 13_タグ を検索する
@@ -39,6 +39,65 @@ Private Const MSG_MAX_LINES As Long = 10
 
 Private Const TBL_MAPPING As String = "sihon_egdata_pg_table_mapping"
 
+'==================================================================
+' 列の位置（固定）
+'==================================================================
+' 82_マッピング設定（入力）
+Private Const C82_PROJECT As String = "A"       ' プロジェクトID
+Private Const C82_TEMPLATE As String = "B"      ' テンプレート名
+Private Const C82_LOCATION As String = "C"      ' 事業所名
+Private Const C82_TAG As String = "D"           ' タグ名
+Private Const C82_INPUT As String = "E"         ' 転記元項目名
+Private Const C82_OUTPUT As String = "F"        ' 転記先項目名
+Private Const C82_TYPE As String = "G"          ' 入力タイプ
+Private Const C82_EXPR As String = "H"          ' 値/計算式
+
+' 82_マッピング設定（INSERTデータ）
+'   K列から project_id, template_id, location_id, business_category, tag_id,
+'   file_extension, mapping_id, add_row_flg, input_item_id,
+'   output_item_id1～10, input_type, expression, mapping_group_id（AF列）
+Private Const C82_OUT_START As String = "K"
+
+' 10_転記元項目マスタ
+Private Const C10_PROJECT As String = "A"       ' project_id
+Private Const C10_TEMPLATE As String = "B"      ' template_id
+Private Const C10_LOCATION As String = "C"      ' location_id
+Private Const C10_BIZ As String = "D"           ' business_category
+Private Const C10_EXT As String = "F"           ' file_extension
+Private Const C10_ITEM_ID As String = "G"       ' input_item_id
+Private Const C10_ITEM_NAME As String = "H"     ' input_item_name
+
+' 12_転記先項目マスタ
+Private Const C12_PROJECT As String = "A"       ' project_id
+Private Const C12_TEMPLATE As String = "B"      ' template_id
+Private Const C12_LOCATION As String = "C"      ' location_id
+Private Const C12_FILE_NO As String = "D"       ' output_file_no
+Private Const C12_ITEM_ID As String = "J"       ' output_item_id
+Private Const C12_ITEM_NAME As String = "K"     ' item_name
+Private Const C12_YEARS As String = "L"         ' years
+
+' 13_タグ
+Private Const C13_PROJECT As String = "A"       ' project_id
+Private Const C13_TEMPLATE As String = "B"      ' template_id
+Private Const C13_LOCATION As String = "C"      ' location_id
+Private Const C13_EXT As String = "E"           ' file_extension
+Private Const C13_TAG_ID As String = "F"        ' tag_id
+Private Const C13_TAG_NAME As String = "G"      ' tag_name
+
+' 92_LocationID
+Private Const C92_PROJECT As String = "A"       ' project_id
+Private Const C92_ID As String = "B"            ' location_id
+Private Const C92_NAME As String = "C"          ' location_name
+
+' 93_TemplateID
+Private Const C93_PROJECT As String = "A"       ' project_id
+Private Const C93_ID As String = "B"            ' template_id
+Private Const C93_NAME As String = "C"          ' template_name
+
+' 95_mappingID
+Private Const C95_MAPPING As String = "A"       ' max_mapping_id
+Private Const C95_GROUP As String = "B"         ' max_mapping_group_id
+
 Sub マッピング登録()
 
     Dim WS As Worksheet
@@ -49,7 +108,6 @@ Sub マッピング登録()
     Dim WS_Tag As Worksheet
     Dim WS_MappingID As Worksheet
 
-    Dim ErrMsg As String
     Dim NgMsg As String         ' 生成できなかった行（DB登録しない）
     Dim NgCount As Long
     Dim WarnMsg As String       ' 注意（DB登録は可能）
@@ -136,59 +194,55 @@ Sub マッピング登録()
     OutName(F_GROUP) = "mapping_group_id"
 
     '====================================================
-    ' 列位置取得（見出し名で検索）
+    ' 列位置（固定：モジュール先頭の定数）
     '====================================================
-    C_Project = FindCol(WS, "プロジェクトID", ErrMsg)
-    C_TemplateName = FindCol(WS, "テンプレート名", ErrMsg)
-    C_LocationName = FindCol(WS, "事業所名", ErrMsg)
-    C_TagName = FindCol(WS, "タグ名", ErrMsg)
-    C_InputName = FindCol(WS, "転記元項目名", ErrMsg)
-    C_OutputName = FindCol(WS, "転記先項目名", ErrMsg)
-    C_InputType = FindCol(WS, "入力タイプ", ErrMsg)
-    C_Expression = FindCol(WS, "値/計算式", ErrMsg)
+    C_Project = WS.Range(C82_PROJECT & "1").Column
+    C_TemplateName = WS.Range(C82_TEMPLATE & "1").Column
+    C_LocationName = WS.Range(C82_LOCATION & "1").Column
+    C_TagName = WS.Range(C82_TAG & "1").Column
+    C_InputName = WS.Range(C82_INPUT & "1").Column
+    C_OutputName = WS.Range(C82_OUTPUT & "1").Column
+    C_InputType = WS.Range(C82_TYPE & "1").Column
+    C_Expression = WS.Range(C82_EXPR & "1").Column
 
+    ' INSERTデータ：K列から OutName の順に並ぶ（K～AF）
     For F = 1 To F_COUNT
-        OutCol(F) = FindCol(WS, OutName(F), ErrMsg)
+        OutCol(F) = WS.Range(C82_OUT_START & "1").Column + F - 1
     Next F
 
-    SI_Project = FindCol(WS_Input, "project_id", ErrMsg)
-    SI_Template = FindCol(WS_Input, "template_id", ErrMsg)
-    SI_Location = FindCol(WS_Input, "location_id", ErrMsg)
-    SI_Biz = FindCol(WS_Input, "business_category", ErrMsg)
-    SI_Ext = FindCol(WS_Input, "file_extension", ErrMsg)
-    SI_ItemID = FindCol(WS_Input, "input_item_id", ErrMsg)
-    SI_ItemName = FindCol(WS_Input, "input_item_name", ErrMsg)
+    SI_Project = WS.Range(C10_PROJECT & "1").Column
+    SI_Template = WS.Range(C10_TEMPLATE & "1").Column
+    SI_Location = WS.Range(C10_LOCATION & "1").Column
+    SI_Biz = WS.Range(C10_BIZ & "1").Column
+    SI_Ext = WS.Range(C10_EXT & "1").Column
+    SI_ItemID = WS.Range(C10_ITEM_ID & "1").Column
+    SI_ItemName = WS.Range(C10_ITEM_NAME & "1").Column
 
-    SO_Project = FindCol(WS_Output, "project_id", ErrMsg)
-    SO_Template = FindCol(WS_Output, "template_id", ErrMsg)
-    SO_Location = FindCol(WS_Output, "location_id", ErrMsg)
-    SO_FileNo = FindCol(WS_Output, "output_file_no", ErrMsg)
-    SO_ItemID = FindCol(WS_Output, "output_item_id", ErrMsg)
-    SO_ItemName = FindCol(WS_Output, "item_name", ErrMsg)
-    SO_Years = FindCol(WS_Output, "years", ErrMsg)
+    SO_Project = WS.Range(C12_PROJECT & "1").Column
+    SO_Template = WS.Range(C12_TEMPLATE & "1").Column
+    SO_Location = WS.Range(C12_LOCATION & "1").Column
+    SO_FileNo = WS.Range(C12_FILE_NO & "1").Column
+    SO_ItemID = WS.Range(C12_ITEM_ID & "1").Column
+    SO_ItemName = WS.Range(C12_ITEM_NAME & "1").Column
+    SO_Years = WS.Range(C12_YEARS & "1").Column
 
-    ST_Project = FindCol(WS_Tag, "project_id", ErrMsg)
-    ST_Template = FindCol(WS_Tag, "template_id", ErrMsg)
-    ST_Location = FindCol(WS_Tag, "location_id", ErrMsg)
-    ST_Ext = FindCol(WS_Tag, "file_extension", ErrMsg)
-    ST_TagID = FindCol(WS_Tag, "tag_id", ErrMsg)
-    ST_TagName = FindCol(WS_Tag, "tag_name", ErrMsg)
+    ST_Project = WS.Range(C13_PROJECT & "1").Column
+    ST_Template = WS.Range(C13_TEMPLATE & "1").Column
+    ST_Location = WS.Range(C13_LOCATION & "1").Column
+    ST_Ext = WS.Range(C13_EXT & "1").Column
+    ST_TagID = WS.Range(C13_TAG_ID & "1").Column
+    ST_TagName = WS.Range(C13_TAG_NAME & "1").Column
 
-    SL_Project = FindCol(WS_Location, "project_id", ErrMsg)
-    SL_ID = FindCol(WS_Location, "location_id", ErrMsg)
-    SL_Name = FindCol(WS_Location, "location_name", ErrMsg)
+    SL_Project = WS.Range(C92_PROJECT & "1").Column
+    SL_ID = WS.Range(C92_ID & "1").Column
+    SL_Name = WS.Range(C92_NAME & "1").Column
 
-    SP_Project = FindCol(WS_Template, "project_id", ErrMsg)
-    SP_ID = FindCol(WS_Template, "template_id", ErrMsg)
-    SP_Name = FindCol(WS_Template, "template_name", ErrMsg)
+    SP_Project = WS.Range(C93_PROJECT & "1").Column
+    SP_ID = WS.Range(C93_ID & "1").Column
+    SP_Name = WS.Range(C93_NAME & "1").Column
 
-    SM_MappingID = FindCol(WS_MappingID, "max_mapping_id", ErrMsg)
-    SM_GroupID = FindCol(WS_MappingID, "max_mapping_group_id", ErrMsg)
-
-    If ErrMsg <> "" Then
-        MsgBox "見出しが見つかりません。" & vbCrLf & vbCrLf & ErrMsg, vbExclamation, "入力エラー"
-        Exit Sub
-    End If
+    SM_MappingID = WS.Range(C95_MAPPING & "1").Column
+    SM_GroupID = WS.Range(C95_GROUP & "1").Column
 
     '====================================================
     ' 入力最終行
@@ -1057,32 +1111,6 @@ Private Function TagLikePattern(ByVal TagName As String) As String
 
 End Function
 
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 1行目から見出し名を探し、列番号を返す（なければ ErrMsg に追記して 0）
-'   見出しの * ＊ と前後の空白は無視する（例：「プロジェクトID*」）
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function FindCol(WS As Worksheet, HeaderName As String, ByRef ErrMsg As String) As Long
-
-    Dim LastCol As Long
-    Dim C As Long
-    Dim V As Variant
-
-    LastCol = WS.Cells(1, WS.Columns.Count).End(xlToLeft).Column
-
-    For C = 1 To LastCol
-        V = WS.Cells(1, C).Value
-        If Not IsError(V) Then
-            If Replace(Replace(Trim$(CStr(V)), "*", ""), "＊", "") = HeaderName Then
-                FindCol = C
-                Exit Function
-            End If
-        End If
-    Next C
-
-    ErrMsg = ErrMsg & "・" & WS.Name & "：" & HeaderName & vbCrLf
-    FindCol = 0
-
-End Function
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 ' シートの最終データ行
