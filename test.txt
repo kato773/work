@@ -1,764 +1,61 @@
 Option Explicit
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' マッピング設定登録
-'   82_マッピング設定の入力（プロジェクトID～値/計算式）から
-'   INSERT DATA（project_id～mapping_group_id）を生成し、DBへ登録する
+' マッピング関連情報取得
 '
-'   ※列は各シート1行目の見出し名で探す（見出しの * ＊ は無視）。
-'     列を挿入・移動しても、見出し名が同じなら動く。
-'
-'   タグ名に「＊」（全角・半角どちらも可）が入っている場合は
-'   「＊」の部分を任意の文字列として 13_タグ を検索する
-'     例）＊・売電 → 「・売電」で終わるタグ（後方一致）
-'         伊電の事業所 → 伊電・売電、通電の事業所 → 通電・売電 がヒット
-'     ・事業所ごとに、プロジェクト・テンプレート・事業所・ファイル形式が
-'       一致するタグの中から探す
-'     ・1件もヒットしない、または2件以上ヒットする場合はエラー（DB登録しない）
+'   各シートへの書き込み手順（全シート共通）
+'     1. フィルターを解除（絞り込みで隠れている行も対象にする）
+'     2. 非表示の行・列を再表示
+'     3. 見出し行と2行目以降をクリア
+'     4. 取得したデータを貼り付け
+'     5. フィルターを設定
+'     6. DBのテーブルに無い列（HIDE_HEADERS）を非表示
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
-' 出力項目の番号（OutCol / OutName / レコード配列の添字）
-Private Const F_PROJECT As Long = 1
-Private Const F_TEMPLATE As Long = 2
-Private Const F_LOCATION As Long = 3
-Private Const F_BIZ As Long = 4
-Private Const F_TAG As Long = 5
-Private Const F_EXT As Long = 6
-Private Const F_MAPPING As Long = 7
-Private Const F_ADDROW As Long = 8
-Private Const F_INITEM As Long = 9
-Private Const F_OUT1 As Long = 10       ' output_item_id1～10 は 10～19
-Private Const F_TYPE As Long = 20
-Private Const F_EXPR As Long = 21
-Private Const F_GROUP As Long = 22
-Private Const F_COUNT As Long = 22
+' DBのテーブルに無い列（貼り付け後に非表示にする列の見出し）
+Private Const HIDE_HEADERS As String = "|list_key|list_tag_name|"
 
-Private Const OUT_FILE_MAX As Long = 10
-Private Const SEP As String = vbTab
-Private Const MSG_MAX_LINES As Long = 10
+' 13_タグ J列（プルダウン用のタグ名）の見出し
+Private Const TAG_LIST_HEADER As String = "list_tag_name"
 
-Private Const TBL_MAPPING As String = "sihon_egdata_pg_table_mapping"
+' タグ名の中の事業所名を置き換える文字
+Private Const LOCATION_MARK As String = "＊"
 
-Sub マッピング登録()
+Function F_転記元項目マスタ取得() As Long
 
-    Dim WS As Worksheet
-    Dim WS_Input As Worksheet
-    Dim WS_Template As Worksheet
-    Dim WS_Location As Worksheet
-    Dim WS_Output As Worksheet
-    Dim WS_Tag As Worksheet
-    Dim WS_MappingID As Worksheet
-
-    Dim ErrMsg As String
-    Dim NgMsg As String         ' 生成できなかった行（DB登録しない）
-    Dim NgCount As Long
-    Dim WarnMsg As String       ' 注意（DB登録は可能）
-    Dim WarnCount As Long
-
-    ' 82_マッピング設定 入力列
-    Dim C_Project As Long, C_TemplateName As Long, C_LocationName As Long
-    Dim C_TagName As Long, C_InputName As Long, C_OutputName As Long
-    Dim C_InputType As Long, C_Expression As Long
-
-    ' 82_マッピング設定 出力列（見出し名＝mappingテーブルの列名）
-    Dim OutCol(1 To F_COUNT) As Long
-    Dim OutName(1 To F_COUNT) As String
-
-    ' 参照シートの列
-    Dim SI_Project As Long, SI_Template As Long, SI_Location As Long
-    Dim SI_Biz As Long, SI_Ext As Long, SI_ItemID As Long, SI_ItemName As Long
-    Dim SO_Project As Long, SO_Template As Long, SO_Location As Long
-    Dim SO_FileNo As Long, SO_ItemID As Long, SO_ItemName As Long, SO_Years As Long
-    Dim ST_Project As Long, ST_Template As Long, ST_Location As Long
-    Dim ST_Ext As Long, ST_TagID As Long, ST_TagName As Long
-    Dim SL_Project As Long, SL_ID As Long, SL_Name As Long
-    Dim SP_Project As Long, SP_ID As Long, SP_Name As Long
-    Dim SM_MappingID As Long, SM_GroupID As Long
-
-    Dim LastRow As Long
-    Dim RowNo As Long
-    Dim i As Long
-    Dim j As Long
-    Dim F As Long
-    Dim N As Long
-
-    Dim InputCols As Variant
-    Dim ColNo As Variant
-
-    ' DB
     Dim Conn As Object
-    Dim DB_DSN As String
-    Dim EnvName As String
-    Dim Ans As VbMsgBoxResult
-    Dim SQL As String
-    Dim InsertCount As Long
-    Dim DbValue As String
-    Dim ErrNo As Long
-    Dim ErrDesc As String
+    Dim Rs As Object
+    Dim WS_Project As Worksheet
+    Dim S_Msg As String
+    Dim S_Ret As VbMsgBoxResult
+    Dim GetAllProject As VbMsgBoxResult
     Dim StartTime As Single
     Dim ProcTime As Long
 
+    Dim DB_DSN As String
+    Dim EnvName As String
+
+    Dim ProjectIDList As String
+    Dim ProjectIDDisplay As String
+    Dim ProjectWhere As String
+    Dim ProjectWhereA As String
+
+    Dim LastRow As Long
+    Dim RowNo As Long
+    Dim ProjectCount As Long
+
+    Dim ErrNo As Long
+    Dim ErrDesc As String
+
     On Error GoTo ERR_HANDLER
 
-    Set WS = Worksheets("82_マッピング設定")
-    Set WS_Input = Worksheets("10_転記元項目マスタ")
-    Set WS_Output = Worksheets("12_転記先項目マスタ")
-    Set WS_Tag = Worksheets("13_タグ")
-    Set WS_Location = Worksheets("92_LocationID")
-    Set WS_Template = Worksheets("93_TemplateID")
-    Set WS_MappingID = Worksheets("95_mappingID")
+    StartTime = Timer
 
-    '====================================================
-    ' 出力項目名
-    '====================================================
-    OutName(F_PROJECT) = "project_id"
-    OutName(F_TEMPLATE) = "template_id"
-    OutName(F_LOCATION) = "location_id"
-    OutName(F_BIZ) = "business_category"
-    OutName(F_TAG) = "tag_id"
-    OutName(F_EXT) = "file_extension"
-    OutName(F_MAPPING) = "mapping_id"
-    OutName(F_ADDROW) = "add_row_flg"
-    OutName(F_INITEM) = "input_item_id"
-    For i = 1 To OUT_FILE_MAX
-        OutName(F_OUT1 + i - 1) = "output_item_id" & i
-    Next i
-    OutName(F_TYPE) = "input_type"
-    OutName(F_EXPR) = "expression"
-    OutName(F_GROUP) = "mapping_group_id"
+    Set WS_Project = Worksheets("80_ProjectID")
 
-    '====================================================
-    ' 列位置取得（見出し名で検索）
-    '====================================================
-    C_Project = FindCol(WS, "プロジェクトID", ErrMsg)
-    C_TemplateName = FindCol(WS, "テンプレート名", ErrMsg)
-    C_LocationName = FindCol(WS, "事業所名", ErrMsg)
-    C_TagName = FindCol(WS, "タグ名", ErrMsg)
-    C_InputName = FindCol(WS, "転記元項目名", ErrMsg)
-    C_OutputName = FindCol(WS, "転記先項目名", ErrMsg)
-    C_InputType = FindCol(WS, "入力タイプ", ErrMsg)
-    C_Expression = FindCol(WS, "値/計算式", ErrMsg)
-
-    For F = 1 To F_COUNT
-        OutCol(F) = FindCol(WS, OutName(F), ErrMsg)
-    Next F
-
-    SI_Project = FindCol(WS_Input, "project_id", ErrMsg)
-    SI_Template = FindCol(WS_Input, "template_id", ErrMsg)
-    SI_Location = FindCol(WS_Input, "location_id", ErrMsg)
-    SI_Biz = FindCol(WS_Input, "business_category", ErrMsg)
-    SI_Ext = FindCol(WS_Input, "file_extension", ErrMsg)
-    SI_ItemID = FindCol(WS_Input, "input_item_id", ErrMsg)
-    SI_ItemName = FindCol(WS_Input, "input_item_name", ErrMsg)
-
-    SO_Project = FindCol(WS_Output, "project_id", ErrMsg)
-    SO_Template = FindCol(WS_Output, "template_id", ErrMsg)
-    SO_Location = FindCol(WS_Output, "location_id", ErrMsg)
-    SO_FileNo = FindCol(WS_Output, "output_file_no", ErrMsg)
-    SO_ItemID = FindCol(WS_Output, "output_item_id", ErrMsg)
-    SO_ItemName = FindCol(WS_Output, "item_name", ErrMsg)
-    SO_Years = FindCol(WS_Output, "years", ErrMsg)
-
-    ST_Project = FindCol(WS_Tag, "project_id", ErrMsg)
-    ST_Template = FindCol(WS_Tag, "template_id", ErrMsg)
-    ST_Location = FindCol(WS_Tag, "location_id", ErrMsg)
-    ST_Ext = FindCol(WS_Tag, "file_extension", ErrMsg)
-    ST_TagID = FindCol(WS_Tag, "tag_id", ErrMsg)
-    ST_TagName = FindCol(WS_Tag, "tag_name", ErrMsg)
-
-    SL_Project = FindCol(WS_Location, "project_id", ErrMsg)
-    SL_ID = FindCol(WS_Location, "location_id", ErrMsg)
-    SL_Name = FindCol(WS_Location, "location_name", ErrMsg)
-
-    SP_Project = FindCol(WS_Template, "project_id", ErrMsg)
-    SP_ID = FindCol(WS_Template, "template_id", ErrMsg)
-    SP_Name = FindCol(WS_Template, "template_name", ErrMsg)
-
-    SM_MappingID = FindCol(WS_MappingID, "max_mapping_id", ErrMsg)
-    SM_GroupID = FindCol(WS_MappingID, "max_mapping_group_id", ErrMsg)
-
-    If ErrMsg <> "" Then
-        MsgBox "見出しが見つかりません。" & vbCrLf & vbCrLf & ErrMsg, vbExclamation, "入力エラー"
-        Exit Sub
-    End If
-
-    '====================================================
-    ' 入力最終行
-    '====================================================
-    InputCols = Array(C_Project, C_TemplateName, C_LocationName, C_TagName, _
-                      C_InputName, C_OutputName, C_InputType, C_Expression)
-
-    LastRow = 1
-    For Each ColNo In InputCols
-        N = WS.Cells(WS.Rows.Count, CLng(ColNo)).End(xlUp).Row
-        If N > LastRow Then LastRow = N
-    Next
-
-    If LastRow < 2 Then
-        MsgBox "82_マッピング設定に入力がありません。", vbExclamation, "入力エラー"
-        Exit Sub
-    End If
-
-    '====================================================
-    ' 入力チェック
-    '   プロジェクトID・テンプレート名・タグ名・転記元項目名・転記先項目名は必須
-    '   事業所名・入力タイプ・値/計算式は任意
-    '====================================================
-    For RowNo = 2 To LastRow
-
-        If Not IsBlankRow(WS, RowNo, InputCols) Then
-
-            If Not RequiredOK(WS, RowNo, C_Project, "プロジェクトID") Then Exit Sub
-            If Not RequiredOK(WS, RowNo, C_TemplateName, "テンプレート名") Then Exit Sub
-            If Not RequiredOK(WS, RowNo, C_TagName, "タグ名") Then Exit Sub
-
-            ' タグ名が「＊」だけの場合は、全タグに一致してしまうためエラー
-            If IsWildTag(CellText(WS.Cells(RowNo, C_TagName).Value)) Then
-                If TagLikePattern(CellText(WS.Cells(RowNo, C_TagName).Value)) = "" Then
-                    MsgBox "82_マッピング設定のタグ名が「＊」だけです。" & vbCrLf & _
-                           "「＊」以外の文字も入力してください。" & vbCrLf & _
-                           "行：" & RowNo, vbExclamation, "入力エラー"
-                    Exit Sub
-                End If
-            End If
-
-            If Not RequiredOK(WS, RowNo, C_InputName, "転記元項目名") Then Exit Sub
-            If Not RequiredOK(WS, RowNo, C_OutputName, "転記先項目名") Then Exit Sub
-
-        End If
-
-    Next RowNo
-
-    '====================================================
-    ' mapping_id / mapping_group_id 初期値（95_mappingID 2行目）
-    '====================================================
-    Dim MaxMapIDSheet As String, MaxGrpIDSheet As String
-    Dim MapPrefix As String, MapNum As Double, MapWidth As Long
-    Dim GrpPrefix As String, GrpNum As Double, GrpWidth As Long
-
-    MaxMapIDSheet = CellText(WS_MappingID.Cells(2, SM_MappingID).Value)
-    MaxGrpIDSheet = CellText(WS_MappingID.Cells(2, SM_GroupID).Value)
-
-    If Not ParseID(MaxMapIDSheet, MapPrefix, MapNum, MapWidth) Then
-        MsgBox "95_mappingID の max_mapping_id が読み取れません。" & vbCrLf & _
-               "値：" & MaxMapIDSheet, vbExclamation, "入力エラー"
-        Exit Sub
-    End If
-
-    If Not ParseID(MaxGrpIDSheet, GrpPrefix, GrpNum, GrpWidth) Then
-        MsgBox "95_mappingID の max_mapping_group_id が読み取れません。" & vbCrLf & _
-               "値：" & MaxGrpIDSheet, vbExclamation, "入力エラー"
-        Exit Sub
-    End If
-
-    Application.ScreenUpdating = False
-    Application.StatusBar = "マッピング登録：マスタ読込中..."
-
-    '====================================================
-    ' 検索対象の項目名を集める（マスタ読込を絞るため）
-    '====================================================
-    Dim NeedInput As Object, NeedOutput As Object, NeedTag As Object
-    Dim NeedTagPattern As Object
-    Dim TagText As String
-
-    Set NeedInput = CreateObject("Scripting.Dictionary")
-    Set NeedOutput = CreateObject("Scripting.Dictionary")
-    Set NeedTag = CreateObject("Scripting.Dictionary")
-    Set NeedTagPattern = CreateObject("Scripting.Dictionary")   ' 「＊」入りタグ名の検索パターン
-
-    For RowNo = 2 To LastRow
-        NeedInput(CellText(WS.Cells(RowNo, C_InputName).Value)) = True
-        NeedOutput(CellText(WS.Cells(RowNo, C_OutputName).Value)) = True
-
-        TagText = CellText(WS.Cells(RowNo, C_TagName).Value)
-        If IsWildTag(TagText) Then
-            NeedTagPattern(TagLikePattern(TagText)) = True
-        Else
-            NeedTag(TagText) = True
-        End If
-    Next RowNo
-
-    Dim A1 As Variant, A2 As Variant, A3 As Variant
-    Dim A4 As Variant, A5 As Variant, A6 As Variant
-    Dim Key As String
-    Dim V1 As String, V2 As String, V3 As String
-
-    '====================================================
-    ' 93_TemplateID
-    '   key：project_id + template_name → template_id
-    '====================================================
-    Dim TemplateID As Object
-
-    Set TemplateID = CreateObject("Scripting.Dictionary")
-    N = LastDataRow(WS_Template) - 1
-    A1 = ReadCol(WS_Template, SP_Project, N)
-    A2 = ReadCol(WS_Template, SP_ID, N)
-    A3 = ReadCol(WS_Template, SP_Name, N)
-    For i = 1 To N
-        Key = CellText(A1(i, 1)) & SEP & CellText(A3(i, 1))
-        If Not TemplateID.Exists(Key) Then TemplateID.Add Key, CellText(A2(i, 1))
-    Next i
-
-    '====================================================
-    ' 92_LocationID
-    '   key：project_id + location_name → location_id
-    '   key：project_id → location_id の Collection（全事業所）
-    '====================================================
-    Dim LocationIDByName As Object, LocationsByProject As Object, LocSeen As Object
-
-    Set LocationIDByName = CreateObject("Scripting.Dictionary")
-    Set LocationsByProject = CreateObject("Scripting.Dictionary")
-    Set LocSeen = CreateObject("Scripting.Dictionary")
-
-    N = LastDataRow(WS_Location) - 1
-    A1 = ReadCol(WS_Location, SL_Project, N)
-    A2 = ReadCol(WS_Location, SL_ID, N)
-    A3 = ReadCol(WS_Location, SL_Name, N)
-    For i = 1 To N
-
-        V1 = CellText(A1(i, 1))     ' project_id
-        V2 = CellText(A2(i, 1))     ' location_id
-        V3 = CellText(A3(i, 1))     ' location_name
-
-        If V1 <> "" And V2 <> "" Then
-
-            Key = V1 & SEP & V3
-            If Not LocationIDByName.Exists(Key) Then LocationIDByName.Add Key, V2
-
-            If Not LocationsByProject.Exists(V1) Then LocationsByProject.Add V1, New Collection
-
-            Key = V1 & SEP & V2
-            If Not LocSeen.Exists(Key) Then
-                LocSeen.Add Key, True
-                LocationsByProject(V1).Add V2
-            End If
-
-        End If
-
-    Next i
-
-    '====================================================
-    ' 10_転記元項目マスタ
-    '   key：project_id + template_id + location_id + input_item_name → 行番号の Collection
-    '====================================================
-    Dim InBiz As Variant, InExt As Variant, InItemID As Variant
-    Dim InputIndex As Object
-
-    N = LastDataRow(WS_Input) - 1
-    A1 = ReadCol(WS_Input, SI_Project, N)
-    A2 = ReadCol(WS_Input, SI_Template, N)
-    A3 = ReadCol(WS_Input, SI_Location, N)
-    A4 = ReadCol(WS_Input, SI_ItemName, N)
-    InBiz = ReadCol(WS_Input, SI_Biz, N)
-    InExt = ReadCol(WS_Input, SI_Ext, N)
-    InItemID = ReadCol(WS_Input, SI_ItemID, N)
-
-    Set InputIndex = CreateObject("Scripting.Dictionary")
-    For i = 1 To N
-        V1 = CellText(A4(i, 1))
-        If NeedInput.Exists(V1) Then
-            Key = CellText(A1(i, 1)) & SEP & CellText(A2(i, 1)) & SEP & CellText(A3(i, 1)) & SEP & V1
-            If Not InputIndex.Exists(Key) Then InputIndex.Add Key, New Collection
-            InputIndex(Key).Add i
-        End If
-    Next i
-
-    '====================================================
-    ' 12_転記先項目マスタ
-    '   key：project_id + template_id + location_id + item_name → 行番号の Collection
-    '====================================================
-    Dim OutFileNo As Variant, OutItemID As Variant, OutYears As Variant
-    Dim OutputIndex As Object
-
-    Application.StatusBar = "マッピング登録：12_転記先項目マスタ読込中..."
-
-    N = LastDataRow(WS_Output) - 1
-    A1 = ReadCol(WS_Output, SO_Project, N)
-    A2 = ReadCol(WS_Output, SO_Template, N)
-    A3 = ReadCol(WS_Output, SO_Location, N)
-    A4 = ReadCol(WS_Output, SO_ItemName, N)
-
-    Set OutputIndex = CreateObject("Scripting.Dictionary")
-    For i = 1 To N
-        V1 = CellText(A4(i, 1))
-        If NeedOutput.Exists(V1) Then
-            Key = CellText(A1(i, 1)) & SEP & CellText(A2(i, 1)) & SEP & CellText(A3(i, 1)) & SEP & V1
-            If Not OutputIndex.Exists(Key) Then OutputIndex.Add Key, New Collection
-            OutputIndex(Key).Add i
-        End If
-    Next i
-
-    OutFileNo = ReadCol(WS_Output, SO_FileNo, N)
-    OutItemID = ReadCol(WS_Output, SO_ItemID, N)
-    OutYears = ReadCol(WS_Output, SO_Years, N)
-
-    '====================================================
-    ' 13_タグ
-    '   完全一致用：project_id + template_id + location_id + file_extension + tag_name → tag_id
-    '   「＊」用　：project_id + template_id + location_id + file_extension
-    '               → Array(tag_name, tag_id) の Collection
-    '               （検索パターンのどれかに一致するタグだけを持つ）
-    '====================================================
-    Dim TagID As Object
-    Dim TagGroup As Object
-    Dim GrpKey As String
-    Dim Pat As Variant
-
-    Set TagID = CreateObject("Scripting.Dictionary")
-    Set TagGroup = CreateObject("Scripting.Dictionary")
-
-    N = LastDataRow(WS_Tag) - 1
-    A1 = ReadCol(WS_Tag, ST_Project, N)
-    A2 = ReadCol(WS_Tag, ST_Template, N)
-    A3 = ReadCol(WS_Tag, ST_Location, N)
-    A4 = ReadCol(WS_Tag, ST_Ext, N)
-    A5 = ReadCol(WS_Tag, ST_TagID, N)
-    A6 = ReadCol(WS_Tag, ST_TagName, N)
-    For i = 1 To N
-
-        V1 = CellText(A6(i, 1))
-
-        If V1 <> "" Then
-
-            GrpKey = CellText(A1(i, 1)) & SEP & CellText(A2(i, 1)) & SEP & CellText(A3(i, 1)) & SEP & _
-                     CellText(A4(i, 1))
-
-            ' 完全一致
-            If NeedTag.Exists(V1) Then
-                Key = GrpKey & SEP & V1
-                If Not TagID.Exists(Key) Then TagID.Add Key, CellText(A5(i, 1))
-            End If
-
-            ' 「＊」入りのタグ名
-            For Each Pat In NeedTagPattern.Keys
-                If V1 Like CStr(Pat) Then
-                    If Not TagGroup.Exists(GrpKey) Then TagGroup.Add GrpKey, New Collection
-                    TagGroup(GrpKey).Add Array(V1, CellText(A5(i, 1)))
-                    Exit For
-                End If
-            Next Pat
-
-        End If
-
-    Next i
-
-    '====================================================
-    ' メイン処理
-    '====================================================
-    Dim Records As Collection
-    Dim GroupID As Object
-    Dim Rec() As Variant
-    Dim Months As Object
-    Dim MonthKeys As Variant
-    Dim OutIDs As Variant
-    Dim LocList As Collection
-    Dim LocID As Variant
-    Dim Idx As Variant
-    Dim DstIdx As Variant
-
-    Dim ProjectID As String, TplName As String, LocName As String
-    Dim TagName As String, InputName As String, OutputName As String
-    Dim InputType As Variant, Expression As Variant
-
-    Dim HitTemplate As String, HitLocation As String
-    Dim HitBiz As String, HitExt As String, HitItemID As String, HitTagID As String
-    Dim HitGroupID As String
-    Dim FileNo As Long
-    Dim YearKey As String
-    Dim Where As String
-
-    Dim TagPattern As String
-    Dim TagItem As Variant
-    Dim TagHitCount As Long
-    Dim TagHitNames As String
-
-    Set Records = New Collection
-    Set GroupID = CreateObject("Scripting.Dictionary")
-
-    Application.StatusBar = "マッピング登録：INSERT DATA生成中..."
-
-    For RowNo = 2 To LastRow
-
-        If IsBlankRow(WS, RowNo, InputCols) Then GoTo NEXT_ROW
-
-        ProjectID = CellText(WS.Cells(RowNo, C_Project).Value)
-        TplName = CellText(WS.Cells(RowNo, C_TemplateName).Value)
-        LocName = CellText(WS.Cells(RowNo, C_LocationName).Value)
-        TagName = CellText(WS.Cells(RowNo, C_TagName).Value)
-        InputName = CellText(WS.Cells(RowNo, C_InputName).Value)
-        OutputName = CellText(WS.Cells(RowNo, C_OutputName).Value)
-
-        ' 入力タイプ・値/計算式は入力値をそのまま使用
-        InputType = CellRaw(WS.Cells(RowNo, C_InputType).Value)
-        Expression = CellRaw(WS.Cells(RowNo, C_Expression).Value)
-
-        '================================================
-        ' template_id取得（93_TemplateID）
-        '================================================
-        Key = ProjectID & SEP & TplName
-        If Not TemplateID.Exists(Key) Then
-            AddWarn NgMsg, NgCount, "行" & RowNo & "：テンプレート「" & TplName & "」が 93_TemplateID にありません。（" & ProjectID & "）"
-            GoTo NEXT_ROW
-        End If
-        HitTemplate = TemplateID(Key)
-
-        '================================================
-        ' 対象事業所（92_LocationID）
-        '   事業所名あり → その事業所
-        '   事業所名なし → プロジェクトの全事業所
-        '================================================
-        If LocName <> "" Then
-
-            Key = ProjectID & SEP & LocName
-            If Not LocationIDByName.Exists(Key) Then
-                AddWarn NgMsg, NgCount, "行" & RowNo & "：事業所「" & LocName & "」が 92_LocationID にありません。（" & ProjectID & "）"
-                GoTo NEXT_ROW
-            End If
-
-            Set LocList = New Collection
-            LocList.Add LocationIDByName(Key)
-
-        Else
-
-            If Not LocationsByProject.Exists(ProjectID) Then
-                AddWarn NgMsg, NgCount, "行" & RowNo & "：プロジェクト「" & ProjectID & "」の事業所が 92_LocationID にありません。"
-                GoTo NEXT_ROW
-            End If
-
-            Set LocList = LocationsByProject(ProjectID)
-
-        End If
-
-        For Each LocID In LocList
-
-            HitLocation = CStr(LocID)
-            Where = "（" & ProjectID & " / " & HitTemplate & " / " & HitLocation & "）"
-
-            '--------------------------------------------
-            ' 10_転記元項目マスタ検索
-            '--------------------------------------------
-            Key = ProjectID & SEP & HitTemplate & SEP & HitLocation & SEP & InputName
-            If Not InputIndex.Exists(Key) Then
-                AddWarn NgMsg, NgCount, "行" & RowNo & "：転記元項目「" & InputName & "」が 10_転記元項目マスタ にありません。" & Where
-                GoTo NEXT_LOC
-            End If
-
-            For Each Idx In InputIndex(Key)
-
-                HitBiz = CellText(InBiz(Idx, 1))
-                HitExt = CellText(InExt(Idx, 1))
-                HitItemID = CellText(InItemID(Idx, 1))
-
-                '----------------------------------------
-                ' tag_id取得（13_タグ）
-                '   「＊」なし → 完全一致
-                '   「＊」あり → 「＊」の部分を任意の文字列として検索
-                '                 （1件だけヒットした場合のみ採用）
-                '----------------------------------------
-                GrpKey = ProjectID & SEP & HitTemplate & SEP & HitLocation & SEP & HitExt
-
-                If IsWildTag(TagName) Then
-
-                    TagPattern = TagLikePattern(TagName)
-                    TagHitCount = 0
-                    TagHitNames = ""
-                    HitTagID = ""
-
-                    If TagGroup.Exists(GrpKey) Then
-                        For Each TagItem In TagGroup(GrpKey)
-                            If CStr(TagItem(0)) Like TagPattern Then
-                                TagHitCount = TagHitCount + 1
-                                TagHitNames = TagHitNames & IIf(TagHitNames = "", "", "、") & TagItem(0)
-                                HitTagID = CStr(TagItem(1))
-                            End If
-                        Next TagItem
-                    End If
-
-                    If TagHitCount = 0 Then
-                        AddWarn NgMsg, NgCount, "行" & RowNo & "：タグ「" & TagName & "」に一致するタグが 13_タグ にありません。" & _
-                                "（" & ProjectID & " / " & HitTemplate & " / " & HitLocation & " / " & HitExt & "）"
-                        GoTo NEXT_HIT
-                    End If
-
-                    If TagHitCount > 1 Then
-                        AddWarn NgMsg, NgCount, "行" & RowNo & "：タグ「" & TagName & "」に一致するタグが " & TagHitCount & _
-                                " 件あります（" & TagHitNames & "）。タグ名を絞り込んでください。" & _
-                                "（" & ProjectID & " / " & HitTemplate & " / " & HitLocation & " / " & HitExt & "）"
-                        GoTo NEXT_HIT
-                    End If
-
-                Else
-
-                    Key = GrpKey & SEP & TagName
-                    If Not TagID.Exists(Key) Then
-                        AddWarn NgMsg, NgCount, "行" & RowNo & "：タグ「" & TagName & "」が 13_タグ にありません。" & _
-                                "（" & ProjectID & " / " & HitTemplate & " / " & HitLocation & " / " & HitExt & "）"
-                        GoTo NEXT_HIT
-                    End If
-                    HitTagID = TagID(Key)
-
-                End If
-
-                '----------------------------------------
-                ' 転記先項目検索（12_転記先項目マスタ）
-                '   years ごとに output_file_no 別の output_item_id をまとめる
-                '----------------------------------------
-                Key = ProjectID & SEP & HitTemplate & SEP & HitLocation & SEP & OutputName
-                If Not OutputIndex.Exists(Key) Then
-                    AddWarn NgMsg, NgCount, "行" & RowNo & "：転記先項目「" & OutputName & "」が 12_転記先項目マスタ にありません。" & Where
-                    GoTo NEXT_HIT
-                End If
-
-                Set Months = CreateObject("Scripting.Dictionary")
-
-                For Each DstIdx In OutputIndex(Key)
-
-                    YearKey = YearsText(OutYears(DstIdx, 1))
-                    FileNo = 0
-                    If IsNumeric(OutFileNo(DstIdx, 1)) Then FileNo = CLng(OutFileNo(DstIdx, 1))
-
-                    If FileNo < 1 Or FileNo > OUT_FILE_MAX Then
-                        AddWarn WarnMsg, WarnCount, "行" & RowNo & "：output_file_no「" & CellText(OutFileNo(DstIdx, 1)) & _
-                                "」は1～" & OUT_FILE_MAX & "ではないため無視しました。（" & CellText(OutItemID(DstIdx, 1)) & "）"
-                    Else
-                        If Months.Exists(YearKey) Then
-                            OutIDs = Months(YearKey)
-                        Else
-                            ReDim OutIDs(1 To OUT_FILE_MAX)
-                        End If
-                        OutIDs(FileNo) = CellText(OutItemID(DstIdx, 1))
-                        Months(YearKey) = OutIDs
-                    End If
-
-                Next DstIdx
-
-                If Months.Count = 0 Then
-                    AddWarn NgMsg, NgCount, "行" & RowNo & "：転記先項目「" & OutputName & "」に有効な output_file_no がありません。" & Where
-                    GoTo NEXT_HIT
-                End If
-
-                If Months.Count <> 12 Then
-                    AddWarn WarnMsg, WarnCount, "行" & RowNo & "：転記先項目「" & OutputName & "」は " & Months.Count & _
-                            " か月分です（12か月ではありません）。" & Where
-                End If
-
-                '----------------------------------------
-                ' mapping_group_id採番
-                '   project_id + template_id + location_id + input_item_id が同じなら同じ値
-                '----------------------------------------
-                Key = ProjectID & SEP & HitTemplate & SEP & HitLocation & SEP & HitItemID
-                If Not GroupID.Exists(Key) Then
-                    GrpNum = GrpNum + 1
-                    GroupID.Add Key, FormatID(GrpPrefix, GrpNum, GrpWidth)
-                End If
-                HitGroupID = GroupID(Key)
-
-                '----------------------------------------
-                ' years昇順で1か月1レコード生成
-                '----------------------------------------
-                MonthKeys = Months.Keys
-                SortStrings MonthKeys
-
-                For j = LBound(MonthKeys) To UBound(MonthKeys)
-
-                    ReDim Rec(1 To F_COUNT)
-
-                    MapNum = MapNum + 1
-
-                    Rec(F_PROJECT) = ProjectID
-                    Rec(F_TEMPLATE) = HitTemplate
-                    Rec(F_LOCATION) = HitLocation
-                    Rec(F_BIZ) = HitBiz
-                    Rec(F_TAG) = HitTagID
-                    Rec(F_EXT) = HitExt
-                    Rec(F_MAPPING) = FormatID(MapPrefix, MapNum, MapWidth)
-                    Rec(F_ADDROW) = 1
-                    Rec(F_INITEM) = HitItemID
-
-                    OutIDs = Months(MonthKeys(j))
-                    For i = 1 To OUT_FILE_MAX
-                        Rec(F_OUT1 + i - 1) = OutIDs(i)
-                    Next i
-
-                    Rec(F_TYPE) = InputType
-                    Rec(F_EXPR) = Expression
-                    Rec(F_GROUP) = HitGroupID
-
-                    Records.Add Rec
-
-                Next j
-
-NEXT_HIT:
-            Next Idx
-
-NEXT_LOC:
-        Next LocID
-
-NEXT_ROW:
-    Next RowNo
-
-    '====================================================
-    ' 出力領域クリア → 一括出力
-    '====================================================
-    Dim OutArr() As Variant
-    Dim R As Long
-
-    For F = 1 To F_COUNT
-        WS.Range(WS.Cells(2, OutCol(F)), WS.Cells(WS.Rows.Count, OutCol(F))).ClearContents
-    Next F
-
-    N = Records.Count
-
-    If N > 0 Then
-
-        For F = 1 To F_COUNT
-
-            ReDim OutArr(1 To N, 1 To 1)
-            R = 0
-            For Each Idx In Records
-                R = R + 1
-                OutArr(R, 1) = Idx(F)
-            Next Idx
-
-            With WS.Range(WS.Cells(2, OutCol(F)), WS.Cells(N + 1, OutCol(F)))
-                ' add_row_flg以外は文字列（IDの0埋め・"="始まりの計算式を崩さない）
-                If F <> F_ADDROW Then .NumberFormat = "@"
-                .Value = OutArr
-            End With
-
-        Next F
-
-    End If
-
-    Application.StatusBar = False
-    Application.ScreenUpdating = True
-
-    If WarnCount > 0 Then Debug.Print WarnMsg
-
-    '====================================================
-    ' 生成できなかった行があればDB登録しない
-    '====================================================
-    If NgCount > 0 Then
-
-        Debug.Print NgMsg
-
-        MsgBox "INSERTデータを生成できなかった行があります（" & NgCount & " 件）。" & vbCrLf & _
-               "DBへの登録は行いません。内容を確認して再実行してください。" & vbCrLf & vbCrLf & _
-               WarnHead(NgMsg, MSG_MAX_LINES) & _
-               IIf(NgCount > MSG_MAX_LINES, vbCrLf & "…ほか " & (NgCount - MSG_MAX_LINES) & " 件（イミディエイトウィンドウに全件出力）", ""), _
-               vbExclamation, "マッピング登録"
-        Exit Sub
-
-    End If
-
-    If N = 0 Then
-        MsgBox "生成されたINSERTデータがありません。", vbExclamation, "マッピング登録"
-        Exit Sub
-    End If
-
-    '====================================================
+    '==============================================================
     ' 接続先判定
-    '====================================================
+    '==============================================================
     Select Case Worksheets("MENU").Range("AR3").Value
 
         Case 1
@@ -777,122 +74,355 @@ NEXT_ROW:
             MsgBox "接続先環境を選択してください。", _
                     vbExclamation, _
                     "入力エラー"
-            Exit Sub
+
+            F_転記元項目マスタ取得 = -1
+            Exit Function
 
     End Select
 
-    Ans = MsgBox( _
-        "INSERTデータの生成が完了しました。" & vbCrLf & _
-        "生成件数：" & N & "件" & vbCrLf & _
-        "mapping_id：" & FormatID(MapPrefix, MapNum - N + 1, MapWidth) & " ～ " & FormatID(MapPrefix, MapNum, MapWidth) & vbCrLf & _
-        "mapping_group_id：" & GroupID.Count & "グループ" & vbCrLf & _
-        IIf(WarnCount > 0, vbCrLf & "※注意が " & WarnCount & " 件あります（イミディエイトウィンドウ参照）" & vbCrLf & _
-                           WarnHead(WarnMsg, 3), "") & vbCrLf & _
-        "接続先：" & EnvName & "環境" & vbCrLf & _
-        "このままDBへ登録しますか？", _
-        vbYesNo + vbQuestion, _
-        "マッピング登録")
+    '==============================================================
+    ' ProjectID取得
+    '==============================================================
+    LastRow = WS_Project.Cells(WS_Project.Rows.Count, "A").End(xlUp).Row
 
-    If Ans = vbNo Then Exit Sub
+    For RowNo = 2 To LastRow
 
-    '====================================================
+        If Trim(WS_Project.Cells(RowNo, 1).Value) = "" Then Exit For
+
+        If ProjectIDList <> "" Then
+            ProjectIDList = ProjectIDList & ","
+        End If
+
+        ProjectIDList = ProjectIDList & "'" & _
+                        Replace(Trim(WS_Project.Cells(RowNo, 1).Value), "'", "''") & "'"
+
+        ProjectIDDisplay = ProjectIDDisplay & _
+                           WS_Project.Cells(RowNo, 1).Value & vbCrLf
+
+        ProjectCount = ProjectCount + 1
+
+    Next RowNo
+
+    '==============================================================
+    ' ProjectID未指定時
+    '==============================================================
+    If ProjectIDList = "" Then
+
+        GetAllProject = MsgBox( _
+                "80_ProjectIDシートのA列にProjectIDが設定されていません。" & vbCrLf & _
+                vbCrLf & _
+                "全てのProjectを取得しますか？", _
+                vbYesNo + vbQuestion, _
+                "ProjectID未指定")
+
+        If GetAllProject = vbNo Then
+            Exit Function
+        End If
+
+    End If
+
+    '==============================================================
+    ' WHERE句作成
+    '==============================================================
+    If ProjectIDList <> "" Then
+
+        ProjectWhere = _
+            " where project_id IN (" & ProjectIDList & ") "
+
+        ProjectWhereA = _
+            " where a.project_id IN (" & ProjectIDList & ") "
+
+    Else
+
+        ProjectWhere = ""
+        ProjectWhereA = ""
+
+    End If
+
+    '==============================================================
+    ' 確認メッセージ
+    '==============================================================
+    If ProjectIDList <> "" Then
+
+        S_Msg = _
+            "接続先：" & EnvName & "環境DB" & vbCrLf & _
+            vbCrLf & _
+            "ProjectID件数：" & ProjectCount & "件" & vbCrLf & _
+            vbCrLf & _
+            ProjectIDDisplay & _
+            vbCrLf & _
+            "宜しいですか？"
+
+    Else
+
+        S_Msg = _
+            "接続先：" & EnvName & "環境DB" & vbCrLf & _
+            vbCrLf & _
+            "対象：全Project" & vbCrLf & _
+            vbCrLf & _
+            "宜しいですか？"
+
+    End If
+
+    S_Ret = MsgBox(S_Msg, vbYesNo + vbQuestion, "マスタ情報取得")
+
+    If S_Ret = vbNo Then Exit Function
+
+    '==============================================================
     ' 前回の結果をクリア（MENU）
-    '====================================================
+    '==============================================================
     With Worksheets("MENU")
-        .Range("P16").Value = ""
-        .Range("S16").Value = ""
-        .Range("V16").Value = ""
+        .Range("P8").Value = ""
+        .Range("S8").Value = ""
     End With
 
-    StartTime = Timer
-
-    '====================================================
+    '==============================================================
     ' DB接続
-    '====================================================
+    '==============================================================
     Set Conn = CreateObject("ADODB.Connection")
 
     Conn.Open "DSN=" & DB_DSN & ";"
 
-    '====================================================
-    ' DB登録（トランザクション）
-    '   全件成功したらコミット、1件でも失敗したら全件ロールバック
-    '====================================================
-    On Error GoTo INSERT_ERR
+    '==============================================================
+    ' 10_転記元項目マスタ
+    '   list_key：プルダウン用の検索キー（project_id|template_name|location_name）
+    '   同じキー＋input_item_name の1行目だけに設定し、重複行は空にする
+    '   list_keyのある行をキー順に先頭へ並べる
+    '==============================================================
+    出力SQL結果 Conn, _
+        "select a.*, " & _
+        "case when row_number() over (" & _
+            "partition by a.project_id, a.template_id, a.location_id, a.input_item_name " & _
+            "order by a.input_item_id) = 1 " & _
+        "then concat_ws('|', a.project_id, coalesce(t.template_name, ''), coalesce(l.location_name, '')) " & _
+        "end as list_key " & _
+        "from sihon_egdata_pg_table_sourcefield a " & _
+        "left join sihon_egdata_pg_table_template t " & _
+        "on a.project_id = t.project_id and a.template_id = t.template_id " & _
+        "left join (" & _
+            "select p.project_id, b.location_id, b.location_name " & _
+            "from sihon_egdata_pg_table_project p " & _
+            "inner join sihon_egdata_pg_table_basemaster b on p.base_id = b.base_id" & _
+        ") l " & _
+        "on a.project_id = l.project_id and a.location_id = l.location_id " & _
+        ProjectWhereA & _
+        "order by list_key nulls last, a.project_id, a.template_id, a.location_id, a.input_item_name", _
+        "10_転記元項目マスタ"
 
-    Conn.BeginTrans
+    シート仕上げ Worksheets("10_転記元項目マスタ")
 
-    '----------------------------------------------------
-    ' 採番の元（95_mappingID）がDBの最新値と同じか確認
-    '----------------------------------------------------
-    DbValue = DbMaxID(Conn, "mapping_id", "MP00%", "MP00000000")
-    If DbValue <> MaxMapIDSheet Then
-        Err.Raise vbObjectError + 2000, , _
-            "mapping_id の最大値がマスタ取得時から変わっています。" & vbCrLf & _
-            "（マスタ取得時：" & MaxMapIDSheet & " / DB：" & DbValue & "）" & vbCrLf & _
-            "マスタ取得をやり直してから再実行してください。"
-    End If
+    '==============================================================
+    ' 91_ProjectM
+    '==============================================================
+    出力SQL結果 Conn, _
+        "select * from sihon_egdata_pg_table_project " & _
+        "order by project_id", _
+        "91_ProjectM"
 
-    DbValue = DbMaxID(Conn, "mapping_group_id", "MG00%", "MG00000000")
-    If DbValue <> MaxGrpIDSheet Then
-        Err.Raise vbObjectError + 2001, , _
-            "mapping_group_id の最大値がマスタ取得時から変わっています。" & vbCrLf & _
-            "（マスタ取得時：" & MaxGrpIDSheet & " / DB：" & DbValue & "）" & vbCrLf & _
-            "マスタ取得をやり直してから再実行してください。"
-    End If
+    シート仕上げ Worksheets("91_ProjectM")
 
-    '----------------------------------------------------
-    ' INSERT（82_マッピング設定 K～AF列の値）
-    '----------------------------------------------------
-    For R = 2 To N + 1
+    '==============================================================
+    ' 92_LocationID
+    '==============================================================
+    出力SQL結果 Conn, _
+        "select a.project_id, b.location_id, b.location_name " & _
+        "from sihon_egdata_pg_table_project a " & _
+        "inner join sihon_egdata_pg_table_basemaster b " & _
+        "on a.base_id = b.base_id " & _
+        ProjectWhereA & _
+        "order by a.project_id, b.location_id", _
+        "92_LocationID"
 
-        SQL = "insert into " & TBL_MAPPING & " ("
-        For F = 1 To F_COUNT
-            If F > 1 Then SQL = SQL & ","
-            SQL = SQL & OutName(F)
-        Next F
+    シート仕上げ Worksheets("92_LocationID")
 
-        SQL = SQL & ") values ("
-        For F = 1 To F_COUNT
-            If F > 1 Then SQL = SQL & ","
-            SQL = SQL & SqlValue(WS.Cells(R, OutCol(F)).Value)
-        Next F
-        SQL = SQL & ")"
+    '==============================================================
+    ' 93_TemplateID
+    '==============================================================
+    出力SQL結果 Conn, _
+        "select * " & _
+        "from sihon_egdata_pg_table_template " & _
+        ProjectWhere & _
+        "order by project_id, template_id", _
+        "93_TemplateID"
 
-        Conn.Execute SQL
+    シート仕上げ Worksheets("93_TemplateID")
 
-        InsertCount = InsertCount + 1
+    '==============================================================
+    ' 94_InputItemID
+    '==============================================================
+    Set Rs = Conn.Execute( _
+        "select MAX(input_item_id) as max_input_item_id " & _
+        "from sihon_egdata_pg_table_sourcefield " & _
+        "where input_item_id like 'IN00%'")
 
-    Next R
+    シートクリア Worksheets("94_InputItemID")
 
-    Conn.CommitTrans
+    With Worksheets("94_InputItemID")
 
-    On Error GoTo ERR_HANDLER
+        .Range("A1").Value = "max_input_item_id"
 
-    Conn.Close
-    Set Conn = Nothing
+        If IsNull(Rs.Fields("max_input_item_id").Value) Then
+            .Range("A2").Value = "IN0000000000"
+        ElseIf Trim(Rs.Fields("max_input_item_id").Value & "") = "" Then
+            .Range("A2").Value = "IN0000000000"
+        Else
+            .Range("A2").Value = Rs.Fields("max_input_item_id").Value
+        End If
+
+    End With
+
+    シート仕上げ Worksheets("94_InputItemID")
+
+    Rs.Close
+    Set Rs = Nothing
+
+    '==============================================================
+    ' 95_mappingID（MAX)
+    '==============================================================
+    Set Rs = Conn.Execute( _
+        "select MAX(mapping_id) as max_mapping_id " & _
+        "from sihon_egdata_pg_table_mapping " & _
+        "where mapping_id like 'MP00%'")
+
+    シートクリア Worksheets("95_mappingID")
+
+    With Worksheets("95_mappingID")
+
+        .Range("A1").Value = "max_mapping_id"
+
+        If IsNull(Rs.Fields("max_mapping_id").Value) Then
+            .Range("A2").Value = "MP00000000"
+        ElseIf Trim(Rs.Fields("max_mapping_id").Value & "") = "" Then
+            .Range("A2").Value = "MP00000000"
+        Else
+            .Range("A2").Value = Rs.Fields("max_mapping_id").Value
+        End If
+
+    End With
+
+    Rs.Close
+    Set Rs = Nothing
+
+    '==============================================================
+    ' 95_mappingGroupID（MAX)
+    '   95_mappingIDシートのB列に書くため、シートのクリアはしない
+    '==============================================================
+    Set Rs = Conn.Execute( _
+        "select MAX(mapping_group_id) as max_mapping_group_id " & _
+        "from sihon_egdata_pg_table_mapping " & _
+        "where mapping_group_id like 'MG00%'")
+
+    With Worksheets("95_mappingID")
+
+        .Range("B1").Value = "max_mapping_group_id"
+
+        If IsNull(Rs.Fields("max_mapping_group_id").Value) Then
+            .Range("B2").Value = "MG00000000"
+        ElseIf Trim(Rs.Fields("max_mapping_group_id").Value & "") = "" Then
+            .Range("B2").Value = "MG00000000"
+        Else
+            .Range("B2").Value = Rs.Fields("max_mapping_group_id").Value
+        End If
+
+    End With
+
+    シート仕上げ Worksheets("95_mappingID")
+
+    Rs.Close
+    Set Rs = Nothing
+
+    '==============================================================
+    ' 11_マッピング
+    '==============================================================
+    出力SQL結果 Conn, _
+        "select * " & _
+        "from sihon_egdata_pg_table_mapping " & _
+        ProjectWhere & _
+        "order by project_id, template_id, location_id, mapping_group_id, mapping_id", _
+        "11_マッピング"
+
+    シート仕上げ Worksheets("11_マッピング")
+
+    '==============================================================
+    ' 12_転記先項目マスタ
+    '   list_key：プルダウン用の検索キー（project_id|template_name|location_name）
+    '   同じキー＋item_name の1行目だけに設定し、重複行（12か月分など）は空にする
+    '   list_keyのある行をキー順に先頭へ並べる
+    '==============================================================
+    出力SQL結果 Conn, _
+        "select a.*, " & _
+        "case when row_number() over (" & _
+            "partition by a.project_id, a.template_id, a.location_id, a.item_name " & _
+            "order by a.output_file_no, a.years, a.output_item_id) = 1 " & _
+        "then concat_ws('|', a.project_id, coalesce(t.template_name, ''), coalesce(l.location_name, '')) " & _
+        "end as list_key " & _
+        "from sihon_egdata_pg_table_postingfield a " & _
+        "left join sihon_egdata_pg_table_template t " & _
+        "on a.project_id = t.project_id and a.template_id = t.template_id " & _
+        "left join (" & _
+            "select p.project_id, b.location_id, b.location_name " & _
+            "from sihon_egdata_pg_table_project p " & _
+            "inner join sihon_egdata_pg_table_basemaster b on p.base_id = b.base_id" & _
+        ") l " & _
+        "on a.project_id = l.project_id and a.location_id = l.location_id " & _
+        ProjectWhereA & _
+        "order by list_key nulls last, a.project_id, a.template_id, a.location_id, a.item_name, a.output_file_no, a.years", _
+        "12_転記先項目マスタ"
+
+    シート仕上げ Worksheets("12_転記先項目マスタ")
+
+    '==============================================================
+    ' 13_タグ
+    '   list_key：プルダウン用の検索キー
+    '   （project_id|template_name|location_id|file_extension）
+    '   キー順に並べ、同じキーの行が連続するようにする
+    '   J列（list_tag_name）：プルダウンに出すタグ名
+    '     事業所名を含むタグ名 → 事業所名の部分を「＊」に置き換え
+    '     （例：伊電・売電 → ＊・売電）
+    '     事業所名を含まないタグ名 → tag_name と同じ
+    '   ※事業所名は92_LocationIDを使うため、92の取得より後に実行する
+    '==============================================================
+    出力SQL結果 Conn, _
+        "select a.*, " & _
+        "concat_ws('|', a.project_id, coalesce(b.template_name, ''), " & _
+        "coalesce(a.location_id, ''), coalesce(a.file_extension, '')) as list_key " & _
+        "from sihon_egdata_pg_table_tag a " & _
+        "left join sihon_egdata_pg_table_template b " & _
+        "on a.project_id = b.project_id and a.template_id = b.template_id " & _
+        ProjectWhereA & _
+        "order by list_key, a.tag_name", _
+        "13_タグ"
+
+    タグ表示名設定 Worksheets("13_タグ"), Worksheets("92_LocationID")
+
+    シート仕上げ Worksheets("13_タグ")
 
     ProcTime = CLng(Timer - StartTime)
 
-    '====================================================
+    '==============================================================
     ' 結果をMENUに転記
-    '====================================================
+    '==============================================================
     With Worksheets("MENU")
-        .Range("P16").Value = EnvName
-        .Range("S16").NumberFormat = "0""秒"""
-        .Range("S16").Value = ProcTime
-        .Range("V16").NumberFormat = "0""件"""
-        .Range("V16").Value = InsertCount
+        .Range("P8").Value = EnvName
+        .Range("S8").NumberFormat = "0""秒"""
+        .Range("S8").Value = ProcTime
     End With
 
-    MsgBox _
-        "マッピング登録が完了しました。" & vbCrLf & _
-        "登録件数：" & InsertCount & "件", _
-        vbInformation, _
-        "完了"
+    '==============================================================
+    ' 91以降のシート（91_ProjectM～96_ColorCode など）を非表示
+    '==============================================================
+    参照シート非表示
 
-    Exit Sub
+    F_転記元項目マスタ取得 = 1
 
-INSERT_ERR:
+    Conn.Close
+
+    Set Conn = Nothing
+    Set WS_Project = Nothing
+
+    Exit Function
+
+ERR_HANDLER:
 
     ' On Error Resume Next でErrが消えるため、先に退避する
     ErrNo = Err.Number
@@ -900,333 +430,348 @@ INSERT_ERR:
 
     On Error Resume Next
 
-    If Not Conn Is Nothing Then
-        Conn.RollbackTrans
-        Conn.Close
+    If Not Rs Is Nothing Then
+        If Rs.State <> 0 Then Rs.Close
     End If
-
-    Set Conn = Nothing
-
-    MsgBox _
-        "DB登録中にエラーが発生しました。" & vbCrLf & _
-        "登録内容はロールバックされました。" & vbCrLf & vbCrLf & _
-        "エラー番号：" & ErrNo & vbCrLf & _
-        "エラー内容：" & ErrDesc, _
-        vbCritical
-
-    Exit Sub
-
-ERR_HANDLER:
-
-    ErrNo = Err.Number
-    ErrDesc = Err.Description
-
-    On Error Resume Next
-
-    Application.StatusBar = False
-    Application.ScreenUpdating = True
 
     If Not Conn Is Nothing Then
         If Conn.State <> 0 Then Conn.Close
     End If
 
+    Set Rs = Nothing
     Set Conn = Nothing
+    Set WS_Project = Nothing
 
-    MsgBox _
-        "処理中にエラーが発生しました。" & vbCrLf & _
-        "エラー番号：" & ErrNo & vbCrLf & _
-        "エラー内容：" & ErrDesc, _
-        vbCritical, _
-        "エラー"
+    ' エラーで途中終了した場合も、91以降のシートは非表示にしておく
+    参照シート非表示
+
+    MsgBox ErrNo & vbCrLf & ErrDesc, _
+           vbExclamation, _
+           "エラー"
+
+    F_転記元項目マスタ取得 = -1
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' SQL結果出力
+'   フィルター解除 → クリア → 見出し・データ貼り付け
+'   （フィルター設定・列の非表示は シート仕上げ で行う）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub 出力SQL結果( _
+    ByVal Conn As Object, _
+    ByVal SQL As String, _
+    ByVal SheetName As String)
+
+    Dim Rs As Object
+    Dim WS As Worksheet
+    Dim i As Long
+
+    Set WS = Worksheets(SheetName)
+
+    シートクリア WS
+
+    Set Rs = Conn.Execute(SQL)
+
+    For i = 0 To Rs.Fields.Count - 1
+        WS.Cells(1, i + 1).Value = Rs.Fields(i).Name
+    Next i
+
+    If Not Rs.EOF Then
+        WS.Range("A2").CopyFromRecordset Rs
+    End If
+
+    Rs.Close
+
+    Set Rs = Nothing
+    Set WS = Nothing
 
 End Sub
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 必須チェック（空欄ならメッセージを出して False）
+' 91以降のシートを非表示
+'   シート名が「数字2桁_」で始まり、その数字が91以上のシートが対象
+'   （91_ProjectM、92_LocationID、93_TemplateID、94_InputItemID、
+'     95_mappingID、96_ColorCode など。今後追加した97以降も対象）
+'   通常の非表示（xlSheetHidden）なので、シート見出しの右クリック
+'   →「再表示」で表示できる
+'   ※非表示のシートでもプルダウン（入力規則）の参照は動く
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function RequiredOK(WS As Worksheet, RowNo As Long, ColNo As Long, ItemLabel As String) As Boolean
+Private Sub 参照シート非表示()
 
-    If CellText(WS.Cells(RowNo, ColNo).Value) = "" Then
-        MsgBox "82_マッピング設定に" & ItemLabel & "が設定されていません。" & vbCrLf & _
-               "行：" & RowNo, vbExclamation, "入力エラー"
-        RequiredOK = False
+    Dim SH As Worksheet
+
+    For Each SH In ThisWorkbook.Worksheets
+        If SH.Name Like "##_*" Then
+            If CLng(Left$(SH.Name, 2)) >= 91 Then
+                If SH.Visible = xlSheetVisible Then SH.Visible = xlSheetHidden
+            End If
+        End If
+    Next SH
+
+End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' シートクリア
+'   フィルター解除 → 非表示の行・列を再表示 → 見出し行と2行目以降をクリア
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub シートクリア(WS As Worksheet)
+
+    ' フィルター解除（絞り込み中なら全件表示に戻してから外す）
+    If WS.AutoFilterMode Then
+        If WS.FilterMode Then WS.ShowAllData
+        WS.AutoFilterMode = False
+    End If
+
+    ' 非表示の行・列を再表示（前回非表示にした list_key 列など）
+    WS.Columns.Hidden = False
+    WS.Rows.Hidden = False
+
+    ' 見出し行（取得結果で書き直す）
+    '   列数が減った場合に前回の色が残らないよう、背景色も消す
+    WS.Rows(1).ClearContents
+    WS.Rows(1).Interior.Pattern = xlNone
+
+    ' 2行目以降
+    WS.Range(WS.Rows(2), WS.Rows(WS.Rows.Count)).ClearContents
+
+End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' シート仕上げ
+'   見出し太字・列幅調整 → フィルター設定 → テーブルに無い列を非表示
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub シート仕上げ(WS As Worksheet)
+
+    Dim LastCol As Long
+    Dim LastRow As Long
+    Dim LastCell As Range
+    Dim C As Long
+    Dim H As String
+
+    LastCol = WS.Cells(1, WS.Columns.Count).End(xlToLeft).Column
+
+    If Trim(CStr(WS.Cells(1, LastCol).Value)) = "" Then Exit Sub
+
+    Set LastCell = WS.Cells.Find(What:="*", LookIn:=xlFormulas, _
+                                 SearchOrder:=xlByRows, SearchDirection:=xlPrevious)
+
+    If LastCell Is Nothing Then
+        LastRow = 1
     Else
-        RequiredOK = True
+        LastRow = LastCell.Row
     End If
 
-End Function
+    ' 見出し：太字・背景色 #9BC2E6（見出しのある列だけ）
+    WS.Rows(1).Font.Bold = True
+    WS.Range(WS.Cells(1, 1), WS.Cells(1, LastCol)).Interior.Color = RGB(&H9B, &HC2, &HE6)
+
+    WS.Columns.AutoFit
+
+    ' フィルター設定（見出し行～最終行）
+    WS.Range(WS.Cells(1, 1), WS.Cells(LastRow, LastCol)).AutoFilter
+
+    ' DBのテーブルに無い列を非表示
+    For C = 1 To LastCol
+        H = "|" & LCase$(Trim$(CStr(WS.Cells(1, C).Value))) & "|"
+        If InStr(HIDE_HEADERS, H) > 0 Then
+            WS.Columns(C).Hidden = True
+        End If
+    Next C
+
+End Sub
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' DBのIDの最大値を取得（なければ DefaultID）
+' 13_タグ：プルダウン用タグ名（list_tag_name）を最終列の次に作成
+'   ・タグ名に事業所名が含まれる → 事業所名の部分を「＊」に置き換える
+'       例）伊電・売電 → ＊・売電
+'   ・含まれない → tag_name と同じ値
+'   事業所名の判定（92_LocationID：A project_id／B location_id／C location_name）
+'     1. その行の location_id の事業所名を含むか
+'     2. 含まなければ、同じプロジェクトの事業所名（長い名前から順に）を含むか
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function DbMaxID(Conn As Object, ColName As String, LikePattern As String, DefaultID As String) As String
+Private Sub タグ表示名設定(WS As Worksheet, WS_Loc As Worksheet)
 
-    Dim Rs As Object
-    Dim V As Variant
+    Dim ColProject As Long
+    Dim ColLocation As Long
+    Dim ColTag As Long
+    Dim ColOut As Long
+    Dim LastRow As Long
+    Dim LocLast As Long
 
-    Set Rs = Conn.Execute( _
-        "select MAX(" & ColName & ") as max_id " & _
-        "from " & TBL_MAPPING & " " & _
-        "where " & ColName & " like '" & LikePattern & "'")
+    Dim LocByID As Object       ' project_id|location_id → location_name
+    Dim LocByProject As Object  ' project_id → 事業所名の配列（長い順）
+    Dim TmpList As Object       ' project_id → Collection（作業用）
 
-    V = Rs.Fields("max_id").Value
+    Dim LocData As Variant
+    Dim Data As Variant
+    Dim OutArr() As Variant
 
-    Rs.Close
-    Set Rs = Nothing
-
-    If IsNull(V) Then
-        DbMaxID = DefaultID
-    ElseIf Trim$(CStr(V)) = "" Then
-        DbMaxID = DefaultID
-    Else
-        DbMaxID = Trim$(CStr(V))
-    End If
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' INSERT用の値（空欄は NULL、それ以外は '値'）
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function SqlValue(V As Variant) As String
-
-    Dim S As String
-
-    If IsError(V) Or IsEmpty(V) Or IsNull(V) Then
-        SqlValue = "NULL"
-        Exit Function
-    End If
-
-    S = CStr(V)
-
-    If Trim$(S) = "" Then
-        SqlValue = "NULL"
-    Else
-        SqlValue = "'" & Replace(S, "'", "''") & "'"
-    End If
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' タグ名に「＊」（全角・半角）が入っているか
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function IsWildTag(ByVal TagName As String) As Boolean
-
-    IsWildTag = (InStr(TagName, "＊") > 0 Or InStr(TagName, "*") > 0)
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 「＊」入りタグ名 → VBA の Like 用パターン
-'   ＊・売電 → *・売電（後方一致）
-'   Like で特別な意味を持つ [ ? # は、文字としてそのまま検索されるようにする
-'   「＊」だけで他の文字が無い場合は空文字を返す
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function TagLikePattern(ByVal TagName As String) As String
-
-    Dim S As String
+    Dim R As Long
     Dim i As Long
-    Dim Ch As String
-    Dim Pattern As String
+    Dim P As String
+    Dim L As String
+    Dim T As String
+    Dim Nm As String
+    Dim Key As Variant
+    Dim Names As Variant
+    Dim Col As Collection
 
-    S = Replace(TagName, "＊", "*")
+    ColProject = 見出し列(WS, "project_id")
+    ColLocation = 見出し列(WS, "location_id")
+    ColTag = 見出し列(WS, "tag_name")
 
-    If Replace(S, "*", "") = "" Then
-        TagLikePattern = ""
-        Exit Function
+    If ColProject = 0 Or ColTag = 0 Then
+        Err.Raise vbObjectError + 3000, , _
+            "13_タグに project_id または tag_name の列がありません。"
     End If
 
-    For i = 1 To Len(S)
-        Ch = Mid$(S, i, 1)
-        Select Case Ch
-            Case "[", "?", "#"
-                Pattern = Pattern & "[" & Ch & "]"
-            Case Else
-                Pattern = Pattern & Ch
-        End Select
-    Next i
+    ' 最終列の次（list_key の次＝J列）に作成
+    ColOut = WS.Cells(1, WS.Columns.Count).End(xlToLeft).Column + 1
+    WS.Cells(1, ColOut).Value = TAG_LIST_HEADER
 
-    TagLikePattern = Pattern
+    LastRow = WS.Cells(WS.Rows.Count, ColProject).End(xlUp).Row
+    If LastRow < 2 Then Exit Sub
 
-End Function
+    '==============================================================
+    ' 92_LocationID から事業所名を読み込み
+    '==============================================================
+    Set LocByID = CreateObject("Scripting.Dictionary")
+    Set LocByProject = CreateObject("Scripting.Dictionary")
+    Set TmpList = CreateObject("Scripting.Dictionary")
+
+    LocLast = WS_Loc.Cells(WS_Loc.Rows.Count, "A").End(xlUp).Row
+
+    If LocLast >= 2 Then
+
+        LocData = WS_Loc.Range("A2:C" & LocLast).Value
+
+        For R = 1 To UBound(LocData, 1)
+
+            P = Trim$(CStr(LocData(R, 1)))
+            L = Trim$(CStr(LocData(R, 2)))
+            Nm = Trim$(CStr(LocData(R, 3)))
+
+            ' 空の事業所名は判定に使わない（空文字は必ず一致してしまうため）
+            If P <> "" And Nm <> "" Then
+
+                If Not LocByID.Exists(P & "|" & L) Then
+                    LocByID.Add P & "|" & L, Nm
+                End If
+
+                If Not TmpList.Exists(P) Then
+                    TmpList.Add P, New Collection
+                End If
+                TmpList(P).Add Nm
+
+            End If
+
+        Next R
+
+    End If
+
+    ' プロジェクトごとに事業所名を長い順に並べる（「伊」より「伊電」を先に判定）
+    For Each Key In TmpList.Keys
+        Set Col = TmpList(Key)
+        ReDim Names(1 To Col.Count)
+        For i = 1 To Col.Count
+            Names(i) = Col(i)
+        Next i
+        長さ順ソート Names
+        LocByProject.Add Key, Names
+    Next Key
+
+    '==============================================================
+    ' タグ名ごとに表示名を作成
+    '==============================================================
+    Data = WS.Range(WS.Cells(2, 1), WS.Cells(LastRow, ColOut - 1)).Value
+
+    ReDim OutArr(1 To UBound(Data, 1), 1 To 1)
+
+    For R = 1 To UBound(Data, 1)
+
+        P = Trim$(CStr(Data(R, ColProject)))
+        T = CStr(Data(R, ColTag))
+        If ColLocation > 0 Then
+            L = Trim$(CStr(Data(R, ColLocation)))
+        Else
+            L = ""
+        End If
+
+        Nm = ""
+
+        ' 1. その行の事業所名
+        If LocByID.Exists(P & "|" & L) Then
+            If InStr(1, T, LocByID(P & "|" & L), vbBinaryCompare) > 0 Then
+                Nm = LocByID(P & "|" & L)
+            End If
+        End If
+
+        ' 2. 同じプロジェクトの事業所名（長い順）
+        If Nm = "" And LocByProject.Exists(P) Then
+            Names = LocByProject(P)
+            For i = LBound(Names) To UBound(Names)
+                If InStr(1, T, Names(i), vbBinaryCompare) > 0 Then
+                    Nm = Names(i)
+                    Exit For
+                End If
+            Next i
+        End If
+
+        If Nm <> "" Then
+            OutArr(R, 1) = Replace(T, Nm, LOCATION_MARK, 1, 1, vbBinaryCompare)
+        Else
+            OutArr(R, 1) = T
+        End If
+
+    Next R
+
+    With WS.Cells(2, ColOut).Resize(UBound(OutArr, 1), 1)
+        .NumberFormat = "@"
+        .Value = OutArr
+    End With
+
+End Sub
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 1行目から見出し名を探し、列番号を返す（なければ ErrMsg に追記して 0）
-'   見出しの * ＊ と前後の空白は無視する（例：「プロジェクトID*」）
+' 見出し行（1行目）から列番号を取得（見つからなければ 0）
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function FindCol(WS As Worksheet, HeaderName As String, ByRef ErrMsg As String) As Long
+Private Function 見出し列(WS As Worksheet, HeaderName As String) As Long
 
     Dim LastCol As Long
     Dim C As Long
-    Dim V As Variant
 
     LastCol = WS.Cells(1, WS.Columns.Count).End(xlToLeft).Column
 
     For C = 1 To LastCol
-        V = WS.Cells(1, C).Value
-        If Not IsError(V) Then
-            If Replace(Replace(Trim$(CStr(V)), "*", ""), "＊", "") = HeaderName Then
-                FindCol = C
-                Exit Function
-            End If
+        If LCase$(Trim$(CStr(WS.Cells(1, C).Value))) = LCase$(HeaderName) Then
+            見出し列 = C
+            Exit Function
         End If
     Next C
 
-    ErrMsg = ErrMsg & "・" & WS.Name & "：" & HeaderName & vbCrLf
-    FindCol = 0
+    見出し列 = 0
 
 End Function
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' シートの最終データ行
+' 文字列の配列を長い順に並べる（同じ長さは元の順）
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function LastDataRow(WS As Worksheet) As Long
-
-    Dim R As Range
-
-    Set R = WS.Cells.Find(What:="*", LookIn:=xlFormulas, LookAt:=xlPart, _
-                          SearchOrder:=xlByRows, SearchDirection:=xlPrevious)
-
-    If R Is Nothing Then
-        LastDataRow = 1
-    Else
-        LastDataRow = R.Row
-    End If
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 2行目から N 行分を (1 To N, 1 To 1) の配列で返す
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function ReadCol(WS As Worksheet, ColNo As Long, N As Long) As Variant
-
-    Dim A() As Variant
-
-    If N <= 0 Then
-        ReDim A(1 To 1, 1 To 1)
-        ReadCol = A
-    ElseIf N = 1 Then
-        ReDim A(1 To 1, 1 To 1)
-        A(1, 1) = WS.Cells(2, ColNo).Value
-        ReadCol = A
-    Else
-        ReadCol = WS.Range(WS.Cells(2, ColNo), WS.Cells(N + 1, ColNo)).Value
-    End If
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' セル値 → 比較用文字列（エラー値は空、前後空白除去）
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function CellText(V As Variant) As String
-
-    If IsError(V) Or IsEmpty(V) Or IsNull(V) Then
-        CellText = ""
-    Else
-        CellText = Trim$(CStr(V))
-    End If
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' セル値をそのまま返す（エラー値のみ空）
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function CellRaw(V As Variant) As Variant
-
-    If IsError(V) Then
-        CellRaw = ""
-    Else
-        CellRaw = V
-    End If
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' years を並べ替え用の文字列にする（日付型は yyyy/mm）
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function YearsText(V As Variant) As String
-
-    If VarType(V) = vbDate Then
-        YearsText = Format$(V, "yyyy/mm")
-    Else
-        YearsText = CellText(V)
-    End If
-
-End Function
-
-Private Function IsBlankRow(WS As Worksheet, RowNo As Long, Cols As Variant) As Boolean
-
-    Dim ColNo As Variant
-
-    For Each ColNo In Cols
-        If CellText(WS.Cells(RowNo, CLng(ColNo)).Value) <> "" Then Exit Function
-    Next
-
-    IsBlankRow = True
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' "MP00000123" → Prefix="MP", Num=123, Width=8
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function ParseID(ByVal S As String, ByRef Prefix As String, ByRef Num As Double, ByRef Width As Long) As Boolean
-
-    Dim i As Long
-
-    For i = 1 To Len(S)
-        If Mid$(S, i, 1) Like "#" Then Exit For
-    Next i
-
-    Prefix = Left$(S, i - 1)
-    Width = Len(S) - i + 1
-
-    If Width <= 0 Then Exit Function
-    If Not (Mid$(S, i) Like String$(Width, "#")) Then Exit Function
-
-    Num = CDbl(Mid$(S, i))
-    ParseID = True
-
-End Function
-
-Private Function FormatID(Prefix As String, Num As Double, Width As Long) As String
-
-    FormatID = Prefix & Format$(Num, String$(Width, "0"))
-
-End Function
-
-Private Sub SortStrings(Arr As Variant)
+Private Sub 長さ順ソート(Arr As Variant)
 
     Dim i As Long
     Dim j As Long
-    Dim T As Variant
+    Dim Tmp As Variant
 
     For i = LBound(Arr) + 1 To UBound(Arr)
-        T = Arr(i)
+        Tmp = Arr(i)
         j = i - 1
         Do While j >= LBound(Arr)
-            If Arr(j) <= T Then Exit Do
+            If Len(Arr(j)) >= Len(Tmp) Then Exit Do
             Arr(j + 1) = Arr(j)
             j = j - 1
         Loop
-        Arr(j + 1) = T
+        Arr(j + 1) = Tmp
     Next i
 
 End Sub
-
-Private Sub AddWarn(ByRef WarnMsg As String, ByRef WarnCount As Long, Text As String)
-
-    WarnMsg = WarnMsg & Text & vbCrLf
-    WarnCount = WarnCount + 1
-
-End Sub
-
-Private Function WarnHead(WarnMsg As String, MaxLines As Long) As String
-
-    Dim Lines As Variant
-    Dim i As Long
-
-    Lines = Split(WarnMsg, vbCrLf)
-    For i = 0 To Application.WorksheetFunction.Min(MaxLines, UBound(Lines) + 1) - 1
-        If Lines(i) <> "" Then WarnHead = WarnHead & Lines(i) & vbCrLf
-    Next i
-
-End Function
