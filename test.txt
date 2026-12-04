@@ -1,63 +1,49 @@
 Option Explicit
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' タグ色変更SQL生成・DB反映
-'   必須　：プロジェクトID、タグ名、色コード
-'   省略可：テンプレート名、事業所名、ファイル形式
-'           （省略した項目は検索条件に含めない）
+' 削除SQL生成・DB削除
+'   84_削除設定
+'     2行目：見出し
+'     3行目以降：削除するID
+'       A列：input_item_id → mapping、sourcefield から削除
+'       C列：mapping_id    → mapping から削除
+'   DELETE文は I2 以降に出力
 '
-'   タグ名に「＊」（全角・半角どちらも可）が入っている場合は
-'   「＊」の部分を任意の文字列として LIKE で検索する
-'     例）＊・売電 → tag_name like '%・売電'（後方一致）
-'         「伊電・売電」「通電・売電」のどちらもヒットする
+'   ※列の位置は固定（下の定数）。
+'     シートの列を挿入・移動した場合は、定数を合わせて変更すること。
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
-' 83_タグ色変更設定の列
-Private Const COL_PROJECT As String = "A"
-Private Const COL_TEMPLATE As String = "B"
-Private Const COL_LOCATION As String = "C"
-Private Const COL_EXT As String = "D"
-Private Const COL_TAG As String = "E"
-Private Const COL_COLOR As String = "F"
-Private Const OUT_COL As String = "I"       ' UPDATE文の出力列
+' 84_削除設定の列（固定）
+Private Const COL_INPUT_ITEM As String = "A"    ' input_item_id
+Private Const COL_MAPPING As String = "C"       ' mapping_id
+Private Const OUT_COL As String = "I"           ' DELETE文の出力列
 
-Sub タグ色変更SQL生成()
+Private Const DATA_ROW As Long = 3              ' 入力の開始行
+
+Sub 削除SQL生成()
 
     Dim WS As Worksheet
-    Dim WS_Template As Worksheet
-    Dim WS_Location As Worksheet
 
-    Dim LastRow As Long
-    Dim i As Long
-    Dim N As Long
-    Dim ColNo As Variant
-
-    Dim SQL As String
-    Dim WhereClause As String
-    Dim TagWhere As String
-
-    Dim ProjectID As String
-    Dim TemplateName As String
-    Dim LocationName As String
-    Dim FileExtension As String
-    Dim TagName As String
-    Dim ColorCode As String
-
-    Dim TemplateIDList As String
-    Dim LocationIDList As String
+    Dim InIDs As Collection
+    Dim MpIDs As Collection
+    Dim ErrMsg As String
 
     Dim SQLList As Collection
-    Dim SQLRowList As Collection
-    Dim ErrCount As Long
+    Dim LabelList As Collection
+    Dim V As Variant
+    Dim ID As String
+    Dim i As Long
+    Dim OutArr() As Variant
 
     Dim DB_DSN As String
     Dim EnvName As String
     Dim Ans As VbMsgBoxResult
 
     Dim Conn As Object
+    Dim SQL As String
     Dim Affected As Long
-    Dim UpdateCount As Long
-    Dim ZeroRows As String
+    Dim DeleteCount As Long
+    Dim ZeroList As String
     Dim StartTime As Single
     Dim ProcTime As Long
 
@@ -66,12 +52,7 @@ Sub タグ色変更SQL生成()
 
     On Error GoTo ERR_HANDLER
 
-    Set WS = Worksheets("83_タグ色変更設定")
-    Set WS_Template = Worksheets("93_TemplateID")
-    Set WS_Location = Worksheets("92_LocationID")
-
-    Set SQLList = New Collection
-    Set SQLRowList = New Collection
+    Set WS = Worksheets("84_削除設定")
 
     '==============================================================
     ' 出力領域クリア（値・罫線）
@@ -82,173 +63,74 @@ Sub タグ色変更SQL生成()
     End With
 
     '==============================================================
-    ' H～I列（UPDATE文）を非表示
+    ' H～I列（DELETE文）を非表示
     '   処理の最初に非表示にするので、入力エラーで途中終了しても非表示になる
-    '   ※非表示の列にもUPDATE文・エラー内容は書き込まれる
+    '   ※非表示の列にもDELETE文は書き込まれる
     '     中身を確認したいときは、G列とJ列の見出しを選択して右クリック→「再表示」
     '==============================================================
     WS.Columns("H:I").Hidden = True
 
     '==============================================================
-    ' 入力最終行（入力列で一番下の行）
+    ' ID読み込み（形式チェック・重複除外）
     '==============================================================
-    LastRow = 1
+    Set InIDs = ReadIDs(WS, WS.Range(COL_INPUT_ITEM & "1").Column, "IN", ErrMsg)
+    Set MpIDs = ReadIDs(WS, WS.Range(COL_MAPPING & "1").Column, "MP", ErrMsg)
 
-    For Each ColNo In Array(COL_PROJECT, COL_TEMPLATE, COL_LOCATION, COL_EXT, COL_TAG, COL_COLOR)
-        N = WS.Cells(WS.Rows.Count, ColNo).End(xlUp).Row
-        If N > LastRow Then LastRow = N
-    Next ColNo
+    If ErrMsg <> "" Then
+        MsgBox "IDの形式が正しくない行があります。" & vbCrLf & vbCrLf & _
+               ErrMsg & vbCrLf & _
+               "修正してから再実行してください。DBへの削除は行っていません。", _
+               vbExclamation, "入力エラー"
+        Exit Sub
+    End If
 
-    If LastRow < 2 Then
-        MsgBox "83_タグ色変更設定に入力がありません。", vbExclamation, "入力エラー"
+    If InIDs.Count = 0 And MpIDs.Count = 0 Then
+        MsgBox "削除するIDが入力されていません。" & vbCrLf & _
+               "（" & COL_INPUT_ITEM & "列：input_item_id、" & COL_MAPPING & "列：mapping_id、" & _
+               DATA_ROW & "行目以降）", vbExclamation, "入力エラー"
         Exit Sub
     End If
 
     '==============================================================
-    ' UPDATE文生成
+    ' DELETE文生成
     '==============================================================
-    For i = 2 To LastRow
+    Set SQLList = New Collection
+    Set LabelList = New Collection
 
-        ProjectID = Trim(WS.Cells(i, COL_PROJECT).Value)
-        TemplateName = Trim(WS.Cells(i, COL_TEMPLATE).Value)
-        LocationName = Trim(WS.Cells(i, COL_LOCATION).Value)
-        FileExtension = Trim(WS.Cells(i, COL_EXT).Value)
-        TagName = Trim(WS.Cells(i, COL_TAG).Value)
-        ColorCode = Trim(WS.Cells(i, COL_COLOR).Value)
+    For Each V In InIDs
+        ID = Replace(CStr(V), "'", "''")
 
-        ' 全項目空欄の行は読み飛ばす
-        If ProjectID & TemplateName & LocationName & FileExtension & TagName & ColorCode = "" Then
-            GoTo ContinueLoop
-        End If
+        SQLList.Add "delete from sihon_egdata_pg_table_mapping where input_item_id = '" & ID & "';"
+        LabelList.Add "mapping（input_item_id=" & V & "）"
 
-        '必須チェック
-        If ProjectID = "" Then
-            WS.Cells(i, OUT_COL).Value = "エラー：プロジェクトID未入力"
-            ErrCount = ErrCount + 1
-            GoTo ContinueLoop
-        End If
+        SQLList.Add "delete from sihon_egdata_pg_table_sourcefield where input_item_id = '" & ID & "';"
+        LabelList.Add "sourcefield（input_item_id=" & V & "）"
+    Next V
 
-        If TagName = "" Then
-            WS.Cells(i, OUT_COL).Value = "エラー：タグ名未入力"
-            ErrCount = ErrCount + 1
-            GoTo ContinueLoop
-        End If
+    For Each V In MpIDs
+        ID = Replace(CStr(V), "'", "''")
 
-        If ColorCode = "" Then
-            WS.Cells(i, OUT_COL).Value = "エラー：色コード未入力"
-            ErrCount = ErrCount + 1
-            GoTo ContinueLoop
-        End If
+        SQLList.Add "delete from sihon_egdata_pg_table_mapping where mapping_id = '" & ID & "';"
+        LabelList.Add "mapping（mapping_id=" & V & "）"
+    Next V
 
-        '色コード形式チェック（#RRGGBB）
-        If Not IsColorCode(ColorCode) Then
-            WS.Cells(i, OUT_COL).Value = "エラー：色コードは #RRGGBB 形式で入力してください [" & ColorCode & "]"
-            ErrCount = ErrCount + 1
-            GoTo ContinueLoop
-        End If
-
-        '====================================================
-        ' タグ名（「＊」入りは LIKE 検索）
-        '====================================================
-        TagWhere = TagCondition(TagName)
-
-        If TagWhere = "" Then
-            WS.Cells(i, OUT_COL).Value = "エラー：タグ名が「＊」だけです。「＊」以外の文字も入力してください [" & TagName & "]"
-            ErrCount = ErrCount + 1
-            GoTo ContinueLoop
-        End If
-
-        '====================================================
-        ' タグ名・プロジェクトID
-        '====================================================
-        WhereClause = " where " & TagWhere & _
-                      " and project_id = '" & Replace(ProjectID, "'", "''") & "'"
-
-        '====================================================
-        ' テンプレート名 → TemplateID取得（省略可）
-        '====================================================
-        If TemplateName <> "" Then
-
-            TemplateIDList = GetIDList(WS_Template, ProjectID, TemplateName)
-
-            If TemplateIDList = "" Then
-                WS.Cells(i, OUT_COL).Value = _
-                    "エラー：TemplateID未取得 [" & ProjectID & "/" & TemplateName & "]"
-                ErrCount = ErrCount + 1
-                GoTo ContinueLoop
-            End If
-
-            WhereClause = WhereClause & _
-                " and template_id IN (" & TemplateIDList & ")"
-
-        End If
-
-        '====================================================
-        ' 事業所名 → LocationID取得（省略可）
-        '====================================================
-        If LocationName <> "" Then
-
-            LocationIDList = GetIDList(WS_Location, ProjectID, LocationName)
-
-            If LocationIDList = "" Then
-                WS.Cells(i, OUT_COL).Value = _
-                    "エラー：LocationID未取得 [" & ProjectID & "/" & LocationName & "]"
-                ErrCount = ErrCount + 1
-                GoTo ContinueLoop
-            End If
-
-            WhereClause = WhereClause & _
-                " and location_id IN (" & LocationIDList & ")"
-
-        End If
-
-        '====================================================
-        ' ファイル形式（省略可）
-        '====================================================
-        If FileExtension <> "" Then
-            WhereClause = WhereClause & _
-                " and file_extension = '" & Replace(FileExtension, "'", "''") & "'"
-        End If
-
-        '====================================================
-        ' UPDATE文作成
-        '====================================================
-        SQL = _
-            "update sihon_egdata_pg_table_tag " & _
-            "set color_code = '" & Replace(ColorCode, "'", "''") & "'" & _
-            WhereClause & ";"
-
-        WS.Cells(i, OUT_COL).Value = SQL
-
-        SQLList.Add SQL
-        SQLRowList.Add i
-
-ContinueLoop:
+    '==============================================================
+    ' I2以降に出力・罫線
+    '==============================================================
+    ReDim OutArr(1 To SQLList.Count, 1 To 1)
+    For i = 1 To SQLList.Count
+        OutArr(i, 1) = SQLList(i)
     Next i
 
-    '==============================================================
-    ' 生成データに罫線
-    '==============================================================
-    With WS.Range(OUT_COL & "2:" & OUT_COL & LastRow).Borders
-        .LineStyle = xlContinuous
-        .Weight = xlThin
-        .Color = RGB(0, 0, 0)
+    With WS.Range(OUT_COL & "2").Resize(SQLList.Count, 1)
+        .NumberFormat = "@"
+        .Value = OutArr
+        With .Borders
+            .LineStyle = xlContinuous
+            .Weight = xlThin
+            .Color = RGB(0, 0, 0)
+        End With
     End With
-
-    '==============================================================
-    ' エラー行があればDB反映しない
-    '==============================================================
-    If ErrCount > 0 Then
-        MsgBox "UPDATE文の生成でエラーが " & ErrCount & " 件あります。" & vbCrLf & _
-               OUT_COL & "列のエラー内容を確認し、修正してから再実行してください。" & vbCrLf & vbCrLf & _
-               "DBへの反映は行っていません。", vbExclamation, "タグ色変更"
-        Exit Sub
-    End If
-
-    If SQLList.Count = 0 Then
-        MsgBox "生成されたUPDATE文がありません。", vbExclamation, "タグ色変更"
-        Exit Sub
-    End If
 
     '==============================================================
     ' 接続先判定
@@ -268,30 +150,43 @@ ContinueLoop:
             EnvName = "本番"
 
         Case Else
-            MsgBox "接続先環境を選択してください。", _
-                    vbExclamation, _
-                    "入力エラー"
+            MsgBox "接続先環境を選択してください。", vbExclamation, "入力エラー"
             Exit Sub
 
     End Select
 
+    '==============================================================
+    ' 確認（削除は元に戻せないため、既定ボタンは「いいえ」）
+    '==============================================================
     Ans = MsgBox( _
-        "UPDATE文の生成が完了しました。" & vbCrLf & _
-        "生成件数：" & SQLList.Count & "件" & vbCrLf & vbCrLf & _
+        "DELETE文の生成が完了しました。" & vbCrLf & _
+        "input_item_id：" & InIDs.Count & "件" & vbCrLf & _
+        "mapping_id　 ：" & MpIDs.Count & "件" & vbCrLf & _
+        "DELETE文　　 ：" & SQLList.Count & "件" & vbCrLf & vbCrLf & _
         "接続先：" & EnvName & "環境" & vbCrLf & _
-        "このままDBへ反映しますか？", _
-        vbYesNo + vbQuestion, _
-        "タグ色変更")
+        "このままDBから削除しますか？（元に戻せません）", _
+        vbYesNo + vbExclamation + vbDefaultButton2, _
+        "データ削除")
 
-    If Ans = vbNo Then Exit Sub
+    If Ans <> vbYes Then Exit Sub
+
+    If EnvName = "本番" Then
+        Ans = MsgBox( _
+            "【本番環境】のデータを削除します。" & vbCrLf & _
+            "本当によろしいですか？", _
+            vbYesNo + vbCritical + vbDefaultButton2, _
+            "本番環境の削除確認")
+
+        If Ans <> vbYes Then Exit Sub
+    End If
 
     '==============================================================
     ' 前回の結果をクリア（MENU）
     '==============================================================
     With Worksheets("MENU")
-        .Range("AM12").Value = ""
-        .Range("AP12").Value = ""
-        .Range("AS12").Value = ""
+        .Range("AM16").Value = ""
+        .Range("AP16").Value = ""
+        .Range("AS16").Value = ""
     End With
 
     StartTime = Timer
@@ -304,10 +199,10 @@ ContinueLoop:
     Conn.Open "DSN=" & DB_DSN & ";"
 
     '==============================================================
-    ' DB反映（トランザクション）
+    ' DB削除（トランザクション）
     '   全件成功したらコミット、1件でも失敗したら全件ロールバック
     '==============================================================
-    On Error GoTo UPDATE_ERR
+    On Error GoTo DELETE_ERR
 
     Conn.BeginTrans
 
@@ -320,10 +215,10 @@ ContinueLoop:
         Affected = 0
         Conn.Execute SQL, Affected
 
-        UpdateCount = UpdateCount + Affected
+        DeleteCount = DeleteCount + Affected
 
         If Affected = 0 Then
-            ZeroRows = ZeroRows & SQLRowList(i) & ","
+            ZeroList = ZeroList & "・" & LabelList(i) & vbCrLf
         End If
 
     Next i
@@ -341,32 +236,32 @@ ContinueLoop:
     ' 結果をMENUに転記
     '==============================================================
     With Worksheets("MENU")
-        .Range("AM12").Value = EnvName
-        .Range("AP12").NumberFormat = "0""秒"""
-        .Range("AP12").Value = ProcTime
-        .Range("AS12").NumberFormat = "0""件"""
-        .Range("AS12").Value = UpdateCount
+        .Range("AM16").Value = EnvName
+        .Range("AP16").NumberFormat = "0""秒"""
+        .Range("AP16").Value = ProcTime
+        .Range("AS16").NumberFormat = "0""件"""
+        .Range("AS16").Value = DeleteCount
     End With
 
-    If ZeroRows <> "" Then
+    If ZeroList <> "" Then
         MsgBox _
-            "タグ色変更が完了しました。" & vbCrLf & _
-            "更新件数：" & UpdateCount & "件" & vbCrLf & vbCrLf & _
-            "以下の行は更新対象が0件でした（条件に一致するタグがありません）。" & vbCrLf & _
-            "行：" & Left$(ZeroRows, Len(ZeroRows) - 1), _
+            "データ削除が完了しました。" & vbCrLf & _
+            "削除件数：" & DeleteCount & "件" & vbCrLf & vbCrLf & _
+            "以下は削除対象が0件でした（該当データなし）。" & vbCrLf & _
+            ZeroList, _
             vbExclamation, _
             "完了"
     Else
         MsgBox _
-            "タグ色変更が完了しました。" & vbCrLf & _
-            "更新件数：" & UpdateCount & "件", _
+            "データ削除が完了しました。" & vbCrLf & _
+            "削除件数：" & DeleteCount & "件", _
             vbInformation, _
             "完了"
     End If
 
     Exit Sub
 
-UPDATE_ERR:
+DELETE_ERR:
 
     ' On Error Resume Next でErrが消えるため、先に退避する
     ErrNo = Err.Number
@@ -382,8 +277,8 @@ UPDATE_ERR:
     Set Conn = Nothing
 
     MsgBox _
-        "DB反映中にエラーが発生しました。" & vbCrLf & _
-        "更新内容はロールバックされました。" & vbCrLf & vbCrLf & _
+        "DB削除中にエラーが発生しました。" & vbCrLf & _
+        "削除内容はロールバックされました（DBは変更されていません）。" & vbCrLf & vbCrLf & _
         "エラー番号：" & ErrNo & vbCrLf & _
         "エラー内容：" & ErrDesc, _
         vbCritical
@@ -413,89 +308,53 @@ ERR_HANDLER:
 End Sub
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' タグ名の検索条件を作る
-'   「＊」なし → tag_name = 'タグ名'（完全一致）
-'   「＊」あり → tag_name like '%・売電'（「＊」の部分は任意の文字列）
-'                 例）＊・売電 → 後方一致で「伊電・売電」「通電・売電」がヒット
-'   LIKE で特別な意味を持つ \ % _ は、文字としてそのまま検索されるようにする
-'   「＊」だけで他の文字が無い場合は空文字を返す（全タグ更新を防ぐ）
+' 3行目以降のIDを読み込む
+'   形式：Prefix + 数字（例 IN0000000001）
+'   空欄は読み飛ばし、重複は1件にまとめる
+'   形式エラーは ErrMsg に追記
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function TagCondition(ByVal TagName As String) As String
+Private Function ReadIDs(WS As Worksheet, ColNo As Long, Prefix As String, _
+                         ByRef ErrMsg As String) As Collection
 
-    Dim S As String
-    Dim Pattern As String
-
-    ' 全角＊・半角* をまとめて扱う
-    S = Replace(TagName, "＊", "*")
-
-    If InStr(S, "*") = 0 Then
-        TagCondition = "tag_name = '" & Replace(TagName, "'", "''") & "'"
-        Exit Function
-    End If
-
-    ' 「＊」を除いた文字が無ければ条件を作らない
-    If Replace(S, "*", "") = "" Then
-        TagCondition = ""
-        Exit Function
-    End If
-
-    ' LIKE の特殊文字をエスケープ（PostgreSQLの既定のエスケープ文字は \）
-    Pattern = Replace(S, "\", "\\")
-    Pattern = Replace(Pattern, "%", "\%")
-    Pattern = Replace(Pattern, "_", "\_")
-
-    ' ＊ → %（任意の文字列）
-    Pattern = Replace(Pattern, "*", "%")
-
-    ' SQLの文字列用に ' をエスケープ
-    Pattern = Replace(Pattern, "'", "''")
-
-    TagCondition = "tag_name like '" & Pattern & "'"
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 名称からIDを取得し、SQLのIN句用文字列を返す（'ID1','ID2'）
-'   参照シートは A列：project_id、B列：ID、C列：名称
-'   見つからない場合は空文字
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function GetIDList(WS_Ref As Worksheet, ProjectID As String, ItemName As String) As String
-
+    Dim Result As New Collection
+    Dim Seen As Object
     Dim LastRow As Long
     Dim R As Long
-    Dim ID As String
-    Dim IDs As Object
+    Dim V As Variant
+    Dim S As String
+    Dim Body As String
 
-    Set IDs = CreateObject("Scripting.Dictionary")
+    Set Seen = CreateObject("Scripting.Dictionary")
 
-    LastRow = WS_Ref.Cells(WS_Ref.Rows.Count, "A").End(xlUp).Row
+    LastRow = WS.Cells(WS.Rows.Count, ColNo).End(xlUp).Row
 
-    For R = 2 To LastRow
+    For R = DATA_ROW To LastRow
 
-        If Trim(WS_Ref.Cells(R, "A").Value) = ProjectID _
-        And Trim(WS_Ref.Cells(R, "C").Value) = ItemName Then
+        V = WS.Cells(R, ColNo).Value
 
-            ID = Trim(WS_Ref.Cells(R, "B").Value)
-
-            If ID <> "" And Not IDs.Exists(ID) Then
-                IDs.Add ID, True
-                If GetIDList <> "" Then GetIDList = GetIDList & ","
-                GetIDList = GetIDList & "'" & Replace(ID, "'", "''") & "'"
-            End If
-
+        If IsError(V) Then
+            ErrMsg = ErrMsg & "・" & R & "行目（" & Prefix & "）：セルがエラー値です" & vbCrLf
+            GoTo NextRow
         End If
 
+        S = UCase$(Trim$(CStr(V)))
+        If S = "" Then GoTo NextRow
+
+        Body = Mid$(S, Len(Prefix) + 1)
+
+        If Left$(S, Len(Prefix)) <> Prefix Or Body = "" Or Body Like "*[!0-9]*" Then
+            ErrMsg = ErrMsg & "・" & R & "行目：" & S & "（" & Prefix & "＋数字の形式ではありません）" & vbCrLf
+            GoTo NextRow
+        End If
+
+        If Not Seen.Exists(S) Then
+            Seen.Add S, True
+            Result.Add S
+        End If
+
+NextRow:
     Next R
 
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 色コード形式チェック（#RRGGBB）
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function IsColorCode(ByVal S As String) As Boolean
-
-    Const HEX6 As String = "[#][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]"
-
-    IsColorCode = (Len(S) = 7 And S Like HEX6)
+    Set ReadIDs = Result
 
 End Function
