@@ -52,6 +52,37 @@ Sub 削除SQL生成()
 
     On Error GoTo ERR_HANDLER
 
+    '==============================================================
+    ' 接続先判定
+    '   ボタン押下直後に判定する（本番の警告をすぐ出すため）
+    '==============================================================
+    Select Case Worksheets("MENU").Range("AR3").Value
+
+        Case 1
+            DB_DSN = "sihon-egdata-dev-postgresql"
+            EnvName = "開発"
+
+        Case 2
+            DB_DSN = "sihon-egdata-it-postgresql"
+            EnvName = "検証"
+
+        Case 3
+            DB_DSN = "sihon-egdata-stg-postgresql"
+            EnvName = "本番"
+
+        Case Else
+            MsgBox "接続先環境を選択してください。", vbExclamation, "入力エラー"
+            Exit Sub
+
+    End Select
+
+    '==============================================================
+    ' 本番環境の警告
+    '   本番のときだけ表示（開発・検証は表示しない）
+    '   はい → 後続処理へ／いいえ → 何もせずに終了
+    '==============================================================
+    If Not 本番接続確認(EnvName) Then Exit Sub
+
     Set WS = Worksheets("84_削除設定")
 
     '==============================================================
@@ -133,29 +164,6 @@ Sub 削除SQL生成()
     End With
 
     '==============================================================
-    ' 接続先判定
-    '==============================================================
-    Select Case Worksheets("MENU").Range("AR3").Value
-
-        Case 1
-            DB_DSN = "sihon-egdata-dev-postgresql"
-            EnvName = "開発"
-
-        Case 2
-            DB_DSN = "sihon-egdata-it-postgresql"
-            EnvName = "検証"
-
-        Case 3
-            DB_DSN = "sihon-egdata-stg-postgresql"
-            EnvName = "本番"
-
-        Case Else
-            MsgBox "接続先環境を選択してください。", vbExclamation, "入力エラー"
-            Exit Sub
-
-    End Select
-
-    '==============================================================
     ' 確認（削除は元に戻せないため、既定ボタンは「いいえ」）
     '==============================================================
     Ans = MsgBox( _
@@ -169,9 +177,6 @@ Sub 削除SQL生成()
         "データ削除")
 
     If Ans <> vbYes Then Exit Sub
-
-    ' 本番環境のときだけ警告（共通関数：本番接続確認）
-    If Not 本番接続確認(EnvName) Then Exit Sub
 
     '==============================================================
     ' 前回の結果をクリア（MENU）
@@ -349,5 +354,29 @@ NextRow:
     Next R
 
     Set ReadIDs = Result
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 本番環境の接続確認（このモジュール専用：Private）
+'   本番のときだけ警告を出す（開発・検証は何も出さずに True）
+'   「はい」なら True、「いいえ」なら False
+'   ボタンの初期選択は「いいえ」（Enter の押し続けで実行されないように）
+'   ※各モジュールに Private で持たせるので、他のモジュールに同じ名前が
+'     あっても名前の重複エラーにならない
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 本番接続確認(ByVal EnvName As String) As Boolean
+
+    If EnvName <> "本番" Then
+        本番接続確認 = True
+        Exit Function
+    End If
+
+    本番接続確認 = (MsgBox( _
+        "本番環境DBに接続しますが宜しいですか？" & vbCrLf & vbCrLf & _
+        "実行した更新・削除処理は即座に本番データへ反映され、元に戻すことはできません。" & vbCrLf & _
+        "操作内容を十分に確認したうえで実行してください。", _
+        vbYesNo + vbExclamation + vbDefaultButton2, _
+        "本番環境への接続") = vbYes)
 
 End Function
