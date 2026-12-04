@@ -48,7 +48,6 @@ Sub タグ色変更SQL生成()
 
     Dim SQLList As Collection
     Dim SQLRowList As Collection
-    Dim ErrCount As Long
 
     Dim DB_DSN As String
     Dim EnvName As String
@@ -156,34 +155,35 @@ Sub タグ色変更SQL生成()
 
         '必須チェック
         If ProjectID = "" Then
-            WS.Cells(i, OUT_COL).Value = "エラー：プロジェクトID未入力"
-            ErrCount = ErrCount + 1
-            GoTo ContinueLoop
+            MsgBox "83_タグ色変更設定にプロジェクトIDが設定されていません。" & vbCrLf & _
+                   "行：" & i, vbExclamation, "入力エラー"
+            Exit Sub
         End If
 
         If TemplateName = "" Then
-            WS.Cells(i, OUT_COL).Value = "エラー：テンプレート名未入力"
-            ErrCount = ErrCount + 1
-            GoTo ContinueLoop
+            MsgBox "83_タグ色変更設定にテンプレート名が設定されていません。" & vbCrLf & _
+                   "行：" & i, vbExclamation, "入力エラー"
+            Exit Sub
         End If
 
         If TagName = "" Then
-            WS.Cells(i, OUT_COL).Value = "エラー：タグ名未入力"
-            ErrCount = ErrCount + 1
-            GoTo ContinueLoop
+            MsgBox "83_タグ色変更設定にタグ名が設定されていません。" & vbCrLf & _
+                   "行：" & i, vbExclamation, "入力エラー"
+            Exit Sub
         End If
 
         If ColorCode = "" Then
-            WS.Cells(i, OUT_COL).Value = "エラー：色コード未入力"
-            ErrCount = ErrCount + 1
-            GoTo ContinueLoop
+            MsgBox "83_タグ色変更設定に色コードが設定されていません。" & vbCrLf & _
+                   "行：" & i, vbExclamation, "入力エラー"
+            Exit Sub
         End If
 
         '色コード形式チェック（#RRGGBB）
         If Not IsColorCode(ColorCode) Then
-            WS.Cells(i, OUT_COL).Value = "エラー：色コードは #RRGGBB 形式で入力してください [" & ColorCode & "]"
-            ErrCount = ErrCount + 1
-            GoTo ContinueLoop
+            MsgBox "83_タグ色変更設定の色コードは #RRGGBB 形式で入力してください。" & vbCrLf & _
+                   "行：" & i & vbCrLf & _
+                   "色コード：" & ColorCode, vbExclamation, "入力エラー"
+            Exit Sub
         End If
 
         '====================================================
@@ -192,9 +192,10 @@ Sub タグ色変更SQL生成()
         TagWhere = TagCondition(TagName)
 
         If TagWhere = "" Then
-            WS.Cells(i, OUT_COL).Value = "エラー：タグ名が「＊」だけです。「＊」以外の文字も入力してください [" & TagName & "]"
-            ErrCount = ErrCount + 1
-            GoTo ContinueLoop
+            MsgBox "83_タグ色変更設定のタグ名が「＊」だけです。「＊」以外の文字も入力してください。" & vbCrLf & _
+                   "行：" & i & vbCrLf & _
+                   "タグ名：" & TagName, vbExclamation, "入力エラー"
+            Exit Sub
         End If
 
         '====================================================
@@ -209,10 +210,12 @@ Sub タグ色変更SQL生成()
         TemplateIDList = GetIDList(WS_Template, ProjectID, TemplateName)
 
         If TemplateIDList = "" Then
-            WS.Cells(i, OUT_COL).Value = _
-                "エラー：TemplateID未取得 [" & ProjectID & "/" & TemplateName & "]"
-            ErrCount = ErrCount + 1
-            GoTo ContinueLoop
+            MsgBox "テンプレートIDが取得できません。" & vbCrLf & _
+                   "93_TemplateIDにテンプレート名が見つかりません。" & vbCrLf & _
+                   "行：" & i & vbCrLf & _
+                   "ProjectID：" & ProjectID & vbCrLf & _
+                   "テンプレート名：" & TemplateName, vbExclamation, "入力エラー"
+            Exit Sub
         End If
 
         WhereClause = WhereClause & _
@@ -226,10 +229,12 @@ Sub タグ色変更SQL生成()
             LocationIDList = GetIDList(WS_Location, ProjectID, LocationName)
 
             If LocationIDList = "" Then
-                WS.Cells(i, OUT_COL).Value = _
-                    "エラー：LocationID未取得 [" & ProjectID & "/" & LocationName & "]"
-                ErrCount = ErrCount + 1
-                GoTo ContinueLoop
+                MsgBox "事業所IDが取得できません。" & vbCrLf & _
+                       "92_LocationIDに事業所名が見つかりません。" & vbCrLf & _
+                       "行：" & i & vbCrLf & _
+                       "ProjectID：" & ProjectID & vbCrLf & _
+                       "事業所名：" & LocationName, vbExclamation, "入力エラー"
+                Exit Sub
             End If
 
             WhereClause = WhereClause & _
@@ -271,15 +276,9 @@ ContinueLoop:
     End With
 
     '==============================================================
-    ' エラー行があればDB反映しない
+    ' UPDATE文が0件ならDB反映しない
+    '   ※入力エラーは見つけた時点でポップアップを出して終了している
     '==============================================================
-    If ErrCount > 0 Then
-        MsgBox "UPDATE文の生成でエラーが " & ErrCount & " 件あります。" & vbCrLf & _
-               OUT_COL & "列のエラー内容を確認し、修正してから再実行してください。" & vbCrLf & vbCrLf & _
-               "DBへの反映は行っていません。", vbExclamation, "タグ色変更"
-        Exit Sub
-    End If
-
     If SQLList.Count = 0 Then
         MsgBox "生成されたUPDATE文がありません。", vbExclamation, "タグ色変更"
         Exit Sub
