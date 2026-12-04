@@ -1,305 +1,64 @@
-Option Explicit
-
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 削除SQL生成・DB削除
-'   84_削除設定
-'     2行目：見出し
-'     3行目以降：削除するID
-'       A列：input_item_id → mapping、sourcefield から削除
-'       C列：mapping_id    → mapping から削除
-'   DELETE文は I2 以降に出力
-'
-'   ※列の位置は固定（下の定数）。
-'     シートの列を挿入・移動した場合は、定数を合わせて変更すること。
+' データクリア
+'   取得データ（10～13、91～95）と生成データ（81～84）を2行目以降クリアする
+'   見出し行と入力欄（81～84の入力列）は残す
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Sub データクリア()
 
-' 84_削除設定の列（固定）
-Private Const COL_INPUT_ITEM As String = "A"    ' input_item_id
-Private Const COL_MAPPING As String = "C"       ' mapping_id
-Private Const OUT_COL As String = "I"           ' DELETE文の出力列
-
-Private Const DATA_ROW As Long = 3              ' 入力の開始行
-
-Sub 削除SQL生成()
-
-    Dim WS As Worksheet
-
-    Dim InIDs As Collection
-    Dim MpIDs As Collection
-    Dim ErrMsg As String
-
-    Dim SQLList As Collection
-    Dim LabelList As Collection
-    Dim V As Variant
-    Dim ID As String
-    Dim i As Long
-    Dim OutArr() As Variant
-
-    Dim DB_DSN As String
-    Dim EnvName As String
     Dim Ans As VbMsgBoxResult
-
-    Dim Conn As Object
-    Dim SQL As String
-    Dim Affected As Long
-    Dim DeleteCount As Long
-    Dim ZeroList As String
-    Dim StartTime As Single
-    Dim ProcTime As Long
-
     Dim ErrNo As Long
     Dim ErrDesc As String
 
-    On Error GoTo ERR_HANDLER
-
-    Set WS = Worksheets("84_削除設定")
-
-    '==============================================================
-    ' 出力領域クリア（値・罫線）
-    '==============================================================
-    With WS.Range(OUT_COL & "2:" & OUT_COL & WS.Rows.Count)
-        .ClearContents
-        .Borders.LineStyle = xlNone
-    End With
-
-    '==============================================================
-    ' H～I列（DELETE文）を非表示
-    '   処理の最初に非表示にするので、入力エラーで途中終了しても非表示になる
-    '   ※非表示の列にもDELETE文は書き込まれる
-    '     中身を確認したいときは、G列とJ列の見出しを選択して右クリック→「再表示」
-    '==============================================================
-    WS.Columns("H:I").Hidden = True
-
-    '==============================================================
-    ' ID読み込み（形式チェック・重複除外）
-    '==============================================================
-    Set InIDs = ReadIDs(WS, WS.Range(COL_INPUT_ITEM & "1").Column, "IN", ErrMsg)
-    Set MpIDs = ReadIDs(WS, WS.Range(COL_MAPPING & "1").Column, "MP", ErrMsg)
-
-    If ErrMsg <> "" Then
-        MsgBox "IDの形式が正しくない行があります。" & vbCrLf & vbCrLf & _
-               ErrMsg & vbCrLf & _
-               "修正してから再実行してください。DBへの削除は行っていません。", _
-               vbExclamation, "入力エラー"
-        Exit Sub
-    End If
-
-    If InIDs.Count = 0 And MpIDs.Count = 0 Then
-        MsgBox "削除するIDが入力されていません。" & vbCrLf & _
-               "（" & COL_INPUT_ITEM & "列：input_item_id、" & COL_MAPPING & "列：mapping_id、" & _
-               DATA_ROW & "行目以降）", vbExclamation, "入力エラー"
-        Exit Sub
-    End If
-
-    '==============================================================
-    ' DELETE文生成
-    '==============================================================
-    Set SQLList = New Collection
-    Set LabelList = New Collection
-
-    For Each V In InIDs
-        ID = Replace(CStr(V), "'", "''")
-
-        SQLList.Add "delete from sihon_egdata_pg_table_mapping where input_item_id = '" & ID & "';"
-        LabelList.Add "mapping（input_item_id=" & V & "）"
-
-        SQLList.Add "delete from sihon_egdata_pg_table_sourcefield where input_item_id = '" & ID & "';"
-        LabelList.Add "sourcefield（input_item_id=" & V & "）"
-    Next V
-
-    For Each V In MpIDs
-        ID = Replace(CStr(V), "'", "''")
-
-        SQLList.Add "delete from sihon_egdata_pg_table_mapping where mapping_id = '" & ID & "';"
-        LabelList.Add "mapping（mapping_id=" & V & "）"
-    Next V
-
-    '==============================================================
-    ' I2以降に出力・罫線
-    '==============================================================
-    ReDim OutArr(1 To SQLList.Count, 1 To 1)
-    For i = 1 To SQLList.Count
-        OutArr(i, 1) = SQLList(i)
-    Next i
-
-    With WS.Range(OUT_COL & "2").Resize(SQLList.Count, 1)
-        .NumberFormat = "@"
-        .Value = OutArr
-        With .Borders
-            .LineStyle = xlContinuous
-            .Weight = xlThin
-            .Color = RGB(0, 0, 0)
-        End With
-    End With
-
-    '==============================================================
-    ' 接続先判定
-    '==============================================================
-    Select Case Worksheets("MENU").Range("AR3").Value
-
-        Case 1
-            DB_DSN = "sihon-egdata-dev-postgresql"
-            EnvName = "開発"
-
-        Case 2
-            DB_DSN = "sihon-egdata-it-postgresql"
-            EnvName = "検証"
-
-        Case 3
-            DB_DSN = "sihon-egdata-stg-postgresql"
-            EnvName = "本番"
-
-        Case Else
-            MsgBox "接続先環境を選択してください。", vbExclamation, "入力エラー"
-            Exit Sub
-
-    End Select
-
-    '==============================================================
-    ' 確認（削除は元に戻せないため、既定ボタンは「いいえ」）
-    '==============================================================
     Ans = MsgBox( _
-        "DELETE文の生成が完了しました。" & vbCrLf & _
-        "input_item_id：" & InIDs.Count & "件" & vbCrLf & _
-        "mapping_id　 ：" & MpIDs.Count & "件" & vbCrLf & _
-        "DELETE文　　 ：" & SQLList.Count & "件" & vbCrLf & vbCrLf & _
-        "接続先：" & EnvName & "環境" & vbCrLf & _
-        "このままDBから削除しますか？（元に戻せません）", _
-        vbYesNo + vbExclamation + vbDefaultButton2, _
-        "データ削除")
+        "取得データ・生成データをクリアします。" & vbCrLf & _
+        "（各シートの見出し行と入力欄は残ります）" & vbCrLf & vbCrLf & _
+        "よろしいですか？", _
+        vbYesNo + vbQuestion + vbDefaultButton2, _
+        "データクリア")
 
-    If Ans <> vbYes Then Exit Sub
-
-    If EnvName = "本番" Then
-        Ans = MsgBox( _
-            "【本番環境】のデータを削除します。" & vbCrLf & _
-            "本当によろしいですか？", _
-            vbYesNo + vbCritical + vbDefaultButton2, _
-            "本番環境の削除確認")
-
-        If Ans <> vbYes Then Exit Sub
-    End If
-
-    '==============================================================
-    ' 前回の結果をクリア（MENU）
-    '==============================================================
-    With Worksheets("MENU")
-        .Range("AM16").Value = ""
-        .Range("AP16").Value = ""
-        .Range("AS16").Value = ""
-    End With
-
-    StartTime = Timer
-
-    '==============================================================
-    ' DB接続
-    '==============================================================
-    Set Conn = CreateObject("ADODB.Connection")
-
-    Conn.Open "DSN=" & DB_DSN & ";"
-
-    '==============================================================
-    ' DB削除（トランザクション）
-    '   全件成功したらコミット、1件でも失敗したら全件ロールバック
-    '==============================================================
-    On Error GoTo DELETE_ERR
-
-    Conn.BeginTrans
-
-    For i = 1 To SQLList.Count
-
-        ' 末尾の ; は外して実行
-        SQL = SQLList(i)
-        If Right$(SQL, 1) = ";" Then SQL = Left$(SQL, Len(SQL) - 1)
-
-        Affected = 0
-        Conn.Execute SQL, Affected
-
-        DeleteCount = DeleteCount + Affected
-
-        If Affected = 0 Then
-            ZeroList = ZeroList & "・" & LabelList(i) & vbCrLf
-        End If
-
-    Next i
-
-    Conn.CommitTrans
+    If Ans = vbNo Then Exit Sub
 
     On Error GoTo ERR_HANDLER
 
-    Conn.Close
-    Set Conn = Nothing
-
-    ProcTime = CLng(Timer - StartTime)
+    Application.ScreenUpdating = False
 
     '==============================================================
-    ' 結果をMENUに転記
+    ' DB取得データ（2行目以降）
     '==============================================================
-    With Worksheets("MENU")
-        .Range("AM16").Value = EnvName
-        .Range("AP16").NumberFormat = "0""秒"""
-        .Range("AP16").Value = ProcTime
-        .Range("AS16").NumberFormat = "0""件"""
-        .Range("AS16").Value = DeleteCount
-    End With
+    ClearFrom Worksheets("10_転記元項目マスタ"), "A", False
+    ClearFrom Worksheets("11_マッピング"), "A", False
+    ClearFrom Worksheets("12_転記先項目マスタ"), "A", False
+    ClearFrom Worksheets("13_タグ"), "A", False
+    ClearFrom Worksheets("91_ProjectM"), "A", False
+    ClearFrom Worksheets("92_LocationID"), "A", False
+    ClearFrom Worksheets("93_TemplateID"), "A", False
+    ClearFrom Worksheets("94_InputItemID"), "A", False
+    ClearFrom Worksheets("95_mappingID"), "A", False
 
-    If ZeroList <> "" Then
-        MsgBox _
-            "データ削除が完了しました。" & vbCrLf & _
-            "削除件数：" & DeleteCount & "件" & vbCrLf & vbCrLf & _
-            "以下は削除対象が0件でした（該当データなし）。" & vbCrLf & _
-            ZeroList, _
-            vbExclamation, _
-            "完了"
-    Else
-        MsgBox _
-            "データ削除が完了しました。" & vbCrLf & _
-            "削除件数：" & DeleteCount & "件", _
-            vbInformation, _
-            "完了"
-    End If
+    '==============================================================
+    ' 生成データ（値・罫線）
+    '==============================================================
+    ClearFrom Worksheets("81_新規転記元項目設定"), "H", True    ' H2以降
+    ClearFrom Worksheets("82_マッピング設定"), "K", True        ' K2以降
+    ClearFrom Worksheets("83_タグ色変更設定"), "I", True, True  ' I2以降（I列のみ）
+    ClearFrom Worksheets("84_削除設定"), "I", True, True        ' I2以降（I列のみ）
 
-    Exit Sub
+    Application.ScreenUpdating = True
 
-DELETE_ERR:
-
-    ' On Error Resume Next でErrが消えるため、先に退避する
-    ErrNo = Err.Number
-    ErrDesc = Err.Description
-
-    On Error Resume Next
-
-    If Not Conn Is Nothing Then
-        Conn.RollbackTrans
-        Conn.Close
-    End If
-
-    Set Conn = Nothing
-
-    MsgBox _
-        "DB削除中にエラーが発生しました。" & vbCrLf & _
-        "削除内容はロールバックされました（DBは変更されていません）。" & vbCrLf & vbCrLf & _
-        "エラー番号：" & ErrNo & vbCrLf & _
-        "エラー内容：" & ErrDesc, _
-        vbCritical
+    MsgBox "データクリアが完了しました。", vbInformation, "データクリア"
 
     Exit Sub
 
 ERR_HANDLER:
 
+    ' 先に退避（後続の処理でErrが消えないように）
     ErrNo = Err.Number
     ErrDesc = Err.Description
 
-    On Error Resume Next
-
-    If Not Conn Is Nothing Then
-        If Conn.State <> 0 Then Conn.Close
-    End If
-
-    Set Conn = Nothing
+    Application.ScreenUpdating = True
 
     MsgBox _
-        "処理中にエラーが発生しました。" & vbCrLf & _
+        "データクリア中にエラーが発生しました。" & vbCrLf & _
         "エラー番号：" & ErrNo & vbCrLf & _
         "エラー内容：" & ErrDesc, _
         vbCritical, _
@@ -308,53 +67,38 @@ ERR_HANDLER:
 End Sub
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 3行目以降のIDを読み込む
-'   形式：Prefix + 数字（例 IN0000000001）
-'   空欄は読み飛ばし、重複は1件にまとめる
-'   形式エラーは ErrMsg に追記
+' 指定列の2行目から右下までをクリア
+'   絞り込み中のフィルターは全件表示に戻してからクリアする
+'   （フィルターの矢印はそのまま残す）
+'   ClearBorders：罫線も消す
+'   OneColumn   ：指定列だけを対象にする
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function ReadIDs(WS As Worksheet, ColNo As Long, Prefix As String, _
-                         ByRef ErrMsg As String) As Collection
+Private Sub ClearFrom( _
+    ByVal WS As Worksheet, _
+    ByVal StartCol As String, _
+    ByVal ClearBorders As Boolean, _
+    Optional ByVal OneColumn As Boolean = False)
 
-    Dim Result As New Collection
-    Dim Seen As Object
-    Dim LastRow As Long
-    Dim R As Long
-    Dim V As Variant
-    Dim S As String
-    Dim Body As String
+    Dim Target As Range
+    Dim LastCol As Long
 
-    Set Seen = CreateObject("Scripting.Dictionary")
+    ' 絞り込み解除（隠れている行も確実にクリアするため）
+    If WS.AutoFilterMode Then
+        If WS.FilterMode Then WS.ShowAllData
+    End If
 
-    LastRow = WS.Cells(WS.Rows.Count, ColNo).End(xlUp).Row
+    If OneColumn Then
+        LastCol = WS.Columns(StartCol).Column
+    Else
+        LastCol = WS.Columns.Count
+    End If
 
-    For R = DATA_ROW To LastRow
+    Set Target = WS.Range(WS.Cells(2, StartCol), WS.Cells(WS.Rows.Count, LastCol))
 
-        V = WS.Cells(R, ColNo).Value
+    Target.ClearContents
 
-        If IsError(V) Then
-            ErrMsg = ErrMsg & "・" & R & "行目（" & Prefix & "）：セルがエラー値です" & vbCrLf
-            GoTo NextRow
-        End If
+    If ClearBorders Then
+        Target.Borders.LineStyle = xlNone
+    End If
 
-        S = UCase$(Trim$(CStr(V)))
-        If S = "" Then GoTo NextRow
-
-        Body = Mid$(S, Len(Prefix) + 1)
-
-        If Left$(S, Len(Prefix)) <> Prefix Or Body = "" Or Body Like "*[!0-9]*" Then
-            ErrMsg = ErrMsg & "・" & R & "行目：" & S & "（" & Prefix & "＋数字の形式ではありません）" & vbCrLf
-            GoTo NextRow
-        End If
-
-        If Not Seen.Exists(S) Then
-            Seen.Add S, True
-            Result.Add S
-        End If
-
-NextRow:
-    Next R
-
-    Set ReadIDs = Result
-
-End Function
+End Sub
