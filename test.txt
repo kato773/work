@@ -447,6 +447,9 @@ NEXT_PROJECT_ROW:
         "order by project_id, years", _
         "91_ProjectM"
 
+    ' list_key（年度|上期下期|project_id）を最後の列の右に追加
+    ProjectListKey追加 Worksheets("91_ProjectM")
+
     シート仕上げ Worksheets("91_ProjectM")
 
     '==============================================================
@@ -784,6 +787,107 @@ Private Sub 参照シート非表示()
             End If
         End If
     Next SH
+
+End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' ProjectListKey追加（91_ProjectM 用）
+'   見出しの最終列の右（今は F列）に list_key 列を追加し、
+'   行ごとに「年度|上期下期|project_id」を入れる
+'     年度　　：years の先頭4桁（日付型なら年）
+'     上期下期：project_name に「上期」があれば「上期」、
+'               「下期」があれば「下期」、どちらも無ければ空
+'     例）2026|下期|PJ50000108　／　2026||PJ50000200
+'   ※list_key は HIDE_HEADERS に含まれるため、シート仕上げで列が非表示になる
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub ProjectListKey追加(WS As Worksheet)
+
+    Dim LastCol As Long
+    Dim LastRow As Long
+    Dim ColPID As Long
+    Dim ColName As Long
+    Dim ColYears As Long
+    Dim KeyCol As Long
+    Dim C As Long
+    Dim R As Long
+    Dim H As String
+    Dim PID As Variant
+    Dim PName As Variant
+    Dim V As Variant
+    Dim YYYY As String
+    Dim Half As String
+    Dim Data As Variant
+    Dim OutArr() As Variant
+
+    LastCol = WS.Cells(1, WS.Columns.Count).End(xlToLeft).Column
+
+    ' 見出し名で列を探す（列の並びが変わっても動くように）
+    For C = 1 To LastCol
+        H = LCase$(Trim$(CStr(WS.Cells(1, C).Value)))
+        Select Case H
+            Case "project_id":   ColPID = C
+            Case "project_name": ColName = C
+            Case "years":        ColYears = C
+            Case "list_key":     KeyCol = C
+        End Select
+    Next C
+
+    If ColPID = 0 Or ColName = 0 Or ColYears = 0 Then
+        Err.Raise vbObjectError + 910, , _
+            "91_ProjectM に project_id・project_name・years の列が見つかりません。"
+    End If
+
+    If KeyCol = 0 Then KeyCol = LastCol + 1
+
+    WS.Cells(1, KeyCol).Value = "list_key"
+
+    LastRow = WS.Cells(WS.Rows.Count, ColPID).End(xlUp).Row
+    If LastRow < 2 Then Exit Sub
+
+    ' まとめて読み、まとめて書く（行数が多くても速く終わるように）
+    Data = WS.Range(WS.Cells(2, 1), WS.Cells(LastRow, LastCol)).Value
+
+    ReDim OutArr(1 To LastRow - 1, 1 To 1)
+
+    For R = 1 To LastRow - 1
+
+        PID = Data(R, ColPID)
+        PName = Data(R, ColName)
+        V = Data(R, ColYears)
+
+        If IsError(PID) Or IsEmpty(PID) Then
+            OutArr(R, 1) = ""
+            GoTo NEXT_R
+        End If
+
+        ' 年度
+        YYYY = ""
+        If Not IsError(V) And Not IsEmpty(V) Then
+            If VarType(V) = vbDate Then
+                YYYY = CStr(Year(V))
+            Else
+                YYYY = Left$(Trim$(CStr(V)), 4)
+            End If
+        End If
+
+        ' 上期下期
+        Half = ""
+        If Not IsError(PName) Then
+            If InStr(1, CStr(PName), "上期", vbBinaryCompare) > 0 Then
+                Half = "上期"
+            ElseIf InStr(1, CStr(PName), "下期", vbBinaryCompare) > 0 Then
+                Half = "下期"
+            End If
+        End If
+
+        OutArr(R, 1) = YYYY & "|" & Half & "|" & Trim$(CStr(PID))
+
+NEXT_R:
+    Next R
+
+    ' 文字列として書く（「2026|…」が数値・日付に変わらないように）
+    WS.Range(WS.Cells(2, KeyCol), WS.Cells(LastRow, KeyCol)).NumberFormat = "@"
+    WS.Range(WS.Cells(2, KeyCol), WS.Cells(LastRow, KeyCol)).Value = OutArr
 
 End Sub
 
