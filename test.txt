@@ -17,6 +17,12 @@ Option Explicit
 '                                 （input_item_id が一致し、output_item_id1～10 の
 '                                   どれかが転記先項目の output_item_id のもの）
 '
+'   削除前データの保存
+'     削除する直前に、削除対象のデータをDBから抽出し、テーブルごとに保存する
+'       保存先：このブックと同じフォルダの 99_DeleteData（無ければ自動作成）
+'       ファイル：テーブル名_DeleteData_YYYYMMDDhhmmss.xlsx
+'     保存に失敗した場合は、削除せずにロールバックする
+'
 '   名前 → ID の変換は、マスタ取得（80）で取得したシートを使う
 '     テンプレート名 → 93_TemplateID、事業所名 → 92_LocationID
 '     転記元項目名   → 10_転記元項目マスタ（input_item_id）
@@ -81,6 +87,9 @@ Private Const CREF_NAME As String = "C"
 
 Private Const SEP As String = vbTab
 Private Const OUT_FILE_MAX As Long = 10
+
+' 削除前データの保存先（このブックと同じフォルダに作る）
+Private Const BACKUP_FOLDER As String = "99_DeleteData"
 
 Sub 削除SQL生成()
 
@@ -148,6 +157,12 @@ Sub 削除SQL生成()
 
     Dim ErrNo As Long
     Dim ErrDesc As String
+
+    ' 削除前データの保存
+    Dim BackupDir As String
+    Dim BackupStamp As String
+    Dim BackupList As String
+    Dim BackupDone As Boolean
 
     On Error GoTo ERR_HANDLER
 
@@ -602,6 +617,31 @@ NEXT_ROW:
     If Ans <> vbYes Then Exit Sub
 
     '==============================================================
+    ' 削除前データの保存先（このブックと同じフォルダの 99_DeleteData）
+    '   フォルダが無ければ作る
+    '==============================================================
+    If ThisWorkbook.Path = "" Then
+        MsgBox "このブックが保存されていないため、削除前データの保存先が決められません。" & vbCrLf & _
+               "ブックを保存してから再実行してください。DBへの削除は行っていません。", _
+               vbExclamation, "データ削除"
+        Exit Sub
+    End If
+
+    If LCase$(Left$(ThisWorkbook.Path, 4)) = "http" Then
+        MsgBox "このブックがOneDrive・SharePoint上で開かれているため、" & vbCrLf & _
+               "削除前データの保存先（99_DeleteData）フォルダを作れません。" & vbCrLf & _
+               "PCのフォルダにあるブックを開いて再実行してください。DBへの削除は行っていません。", _
+               vbExclamation, "データ削除"
+        Exit Sub
+    End If
+
+    BackupDir = ThisWorkbook.Path & "\" & BACKUP_FOLDER
+
+    If Dir(BackupDir, vbDirectory) = "" Then MkDir BackupDir
+
+    BackupStamp = Format(Now, "yyyymmddhhnnss")
+
+    '==============================================================
     ' 前回の結果をクリア（MENU）
     '==============================================================
     With Worksheets("MENU")
@@ -621,11 +661,18 @@ NEXT_ROW:
 
     '==============================================================
     ' DB削除（トランザクション）
+    '   1. 削除するデータを抽出し、テーブルごとにxlsxで保存
+    '      99_DeleteData\テーブル名_DeleteData_YYYYMMDDhhmmss.xlsx
+    '      （保存に失敗した場合は削除しない）
+    '   2. 削除
     '   全件成功したらコミット、1件でも失敗したら全件ロールバック
     '==============================================================
     On Error GoTo DELETE_ERR
 
     Conn.BeginTrans
+
+    BackupList = SaveDeleteData(Conn, SQLList, BackupDir, BackupStamp)
+    BackupDone = True
 
     For i = 1 To SQLList.Count
 
@@ -668,6 +715,8 @@ NEXT_ROW:
         MsgBox _
             "データ削除が完了しました。" & vbCrLf & _
             "削除件数：" & DeleteCount & "件" & vbCrLf & vbCrLf & _
+            "削除前データの保存先：" & BackupDir & vbCrLf & _
+            BackupList & vbCrLf & _
             "以下は削除対象が0件でした（該当データなし）。" & vbCrLf & _
             ZeroList, _
             vbExclamation, _
@@ -675,7 +724,9 @@ NEXT_ROW:
     Else
         MsgBox _
             "データ削除が完了しました。" & vbCrLf & _
-            "削除件数：" & DeleteCount & "件", _
+            "削除件数：" & DeleteCount & "件" & vbCrLf & vbCrLf & _
+            "削除前データの保存先：" & BackupDir & vbCrLf & _
+            BackupList, _
             vbInformation, _
             "完了"
     End If
@@ -697,8 +748,13 @@ DELETE_ERR:
 
     Set Conn = Nothing
 
+    Application.ScreenUpdating = True
+    Application.DisplayAlerts = True
+
     MsgBox _
-        "DB削除中にエラーが発生しました。" & vbCrLf & _
+        IIf(BackupDone, _
+            "DB削除中にエラーが発生しました。", _
+            "削除前データの抽出・保存中にエラーが発生しました。（" & BackupDir & "）") & vbCrLf & _
         "削除内容はロールバックされました（DBは変更されていません）。" & vbCrLf & vbCrLf & _
         "エラー番号：" & ErrNo & vbCrLf & _
         "エラー内容：" & ErrDesc, _
@@ -730,6 +786,146 @@ ERR_HANDLER:
         "エラー"
 
 End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 削除するデータを抽出して、テーブルごとにxlsxで保存する
+'   DELETE文（delete from テーブル where 条件;）から
+'   テーブルごとに select * from テーブル where (条件1) or (条件2) … を作って抽出
+'   保存先：BackupDir\テーブル名_DeleteData_YYYYMMDDhhmmss.xlsx
+'   抽出が0件のテーブルはファイルを作らない
+'   戻り値：結果の一覧（完了メッセージ用）
+'   ※エラーは呼び出し側に返す（呼び出し側でロールバックし、削除しない）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function SaveDeleteData( _
+    ByVal Conn As Object, _
+    ByVal SQLList As Collection, _
+    ByVal BackupDir As String, _
+    ByVal Stamp As String) As String
+
+    Dim Tables As Object            ' テーブル名 → 条件（or でつないだもの）
+    Dim V As Variant
+    Dim S As String
+    Dim P As Long
+    Dim TableName As String
+    Dim Cond As String
+    Dim T As Variant
+
+    Dim Rs As Object
+    Dim WB As Workbook
+    Dim WS_Out As Worksheet
+    Dim F As Long
+    Dim RowCount As Long
+    Dim FileName As String
+    Dim Result As String
+
+    Dim ErrNo As Long
+    Dim ErrDesc As String
+
+    On Error GoTo SAVE_ERR
+
+    '--------------------------------------------------------------
+    ' DELETE文をテーブルごとにまとめる
+    '--------------------------------------------------------------
+    Set Tables = CreateObject("Scripting.Dictionary")
+
+    For Each V In SQLList
+
+        S = Trim$(CStr(V))
+        If Right$(S, 1) = ";" Then S = Left$(S, Len(S) - 1)
+
+        P = InStr(1, S, " where ", vbTextCompare)
+
+        TableName = Trim$(Mid$(S, Len("delete from ") + 1, P - Len("delete from ") - 1))
+        Cond = Mid$(S, P + Len(" where "))
+
+        If Tables.Exists(TableName) Then
+            Tables(TableName) = Tables(TableName) & " or (" & Cond & ")"
+        Else
+            Tables.Add TableName, "(" & Cond & ")"
+        End If
+
+    Next V
+
+    Application.ScreenUpdating = False
+    Application.DisplayAlerts = False
+
+    '--------------------------------------------------------------
+    ' テーブルごとに抽出して保存
+    '--------------------------------------------------------------
+    For Each T In Tables.Keys
+
+        Set Rs = Conn.Execute("select * from " & T & " where " & Tables(T))
+
+        If Rs.EOF Then
+
+            Result = Result & "・" & T & "：0件（ファイルなし）" & vbCrLf
+
+        Else
+
+            Set WB = Workbooks.Add(xlWBATWorksheet)
+            Set WS_Out = WB.Worksheets(1)
+            WS_Out.Name = Left$(CStr(T), 31)
+
+            ' 見出し
+            For F = 0 To Rs.Fields.Count - 1
+                WS_Out.Cells(1, F + 1).Value = Rs.Fields(F).Name
+            Next F
+
+            ' データは文字列として貼り付け（IDの0埋め・"="始まりの計算式を崩さない）
+            WS_Out.Range(WS_Out.Cells(2, 1), WS_Out.Cells(WS_Out.Rows.Count, Rs.Fields.Count)).NumberFormat = "@"
+
+            RowCount = WS_Out.Range("A2").CopyFromRecordset(Rs)
+
+            With WS_Out.Range(WS_Out.Cells(1, 1), WS_Out.Cells(1, Rs.Fields.Count))
+                .Font.Bold = True
+                .Interior.Color = RGB(&H9B, &HC2, &HE6)
+            End With
+
+            WS_Out.Cells.EntireColumn.AutoFit
+            WS_Out.Range("A1").AutoFilter
+
+            FileName = BackupDir & "\" & T & "_DeleteData_" & Stamp & ".xlsx"
+
+            WB.SaveAs FileName:=FileName, FileFormat:=51     ' 51 = xlsx
+            WB.Close SaveChanges:=False
+            Set WB = Nothing
+
+            Result = Result & "・" & T & "_DeleteData_" & Stamp & ".xlsx（" & RowCount & "件）" & vbCrLf
+
+        End If
+
+        Rs.Close
+        Set Rs = Nothing
+
+    Next T
+
+    Application.DisplayAlerts = True
+    Application.ScreenUpdating = True
+
+    SaveDeleteData = Result
+
+    Exit Function
+
+SAVE_ERR:
+
+    ErrNo = Err.Number
+    ErrDesc = Err.Description
+
+    On Error Resume Next
+
+    If Not WB Is Nothing Then WB.Close SaveChanges:=False
+    If Not Rs Is Nothing Then
+        If Rs.State <> 0 Then Rs.Close
+    End If
+
+    Application.DisplayAlerts = True
+    Application.ScreenUpdating = True
+
+    On Error GoTo 0
+
+    Err.Raise ErrNo, "SaveDeleteData", ErrDesc
+
+End Function
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 ' 画面更新を戻してからエラーメッセージを出す（呼び出し側で Exit Sub）
