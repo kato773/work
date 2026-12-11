@@ -1,68 +1,1313 @@
-==================================================================
- 81_転記元項目名（想定値）登録：テンプレート名・事業所名のプルダウン
- （VBAなし：データの入力規則のみ）
-==================================================================
+'==================================================================
+' 【80シートのプルダウン連動 設定手順】
+'   このモジュール（M80）を貼り替えたあと、次の手順で入力規則を設定する
+'==================================================================
+'
+'  手順1　M80（マッピング関連情報取得）を1回実行する
+'         → 91_ProjectM に次の2列が行ごとに追加される（どちらも非表示）
+'           F列 list_key：「年度|上期下期|project_id」
+'           G列 half    ：上期下期（上期／下期／空）
+'             例）F=2026|上期|PJ50000100  G=上期
+'                 F=2026|下期|PJ50000108  G=下期
+'                 F=2026||PJ50000200      G=（空：名前に上期・下期が無いもの）
+'           91_ProjectM は list_key 順に並べ替えられる
+'           （同じ年度・上期下期の行が続くようになる）
+'
+'  手順2　80シートの B列（上期下期）の入力規則を変更する
+'         1. 80シートの B2 から下を選択（B2 をクリック → Ctrl＋Shift＋↓）
+'         2. 「データ」→「データの入力規則」→「設定」タブ
+'         3. 入力値の種類：リスト、元の値に次の式を入力して「OK」
+'
+'    =IF($A2="",OFFSET('91_ProjectM'!$G$2,0,0,MAX(COUNTA('91_ProjectM'!$F:$F)-1,1),1),OFFSET('91_ProjectM'!$G$1,MATCH($A2&"|?期|*",'91_ProjectM'!$F:$F,0)-1,0,COUNTIF('91_ProjectM'!$F:$F,$A2&"|?期|*"),1))
+'
+'         → 年度あり：list_key が「2026|上期|」「2026|下期|」の行の G列（half）
+'                     2025年度に上期しか無ければ上期だけが出る
+'           年度が空欄：全行の G列（half）
+'         ※G列は行ごとの値なので、プロジェクト・事業所の数だけ
+'           「上期」「下期」が重複して並ぶ
+'           年度が空欄のときは、名前に上期・下期が無い行の空欄も並ぶ
+'
+'  手順3　80シートの C列（project_id）の入力規則を変更する
+'         1. 80シートの C2 から下を選択
+'         2. 「データ」→「データの入力規則」→「設定」タブ
+'         3. 入力値の種類：リスト、元の値に次の式を入力して「OK」
+'
+'    =IF($A2="",L_ProjectID,OFFSET('91_ProjectM'!$C$1,MATCH($A2&"|"&IF($B2="","*",$B2&"|*"),'91_ProjectM'!$F:$F,0)-1,0,COUNTIF('91_ProjectM'!$F:$F,$A2&"|"&IF($B2="","*",$B2&"|*")),1))
+'
+'         → 年度が空欄　　　：全プロジェクト（今までどおり L_ProjectID）
+'           年度のみ　　　　：list_key が「2026|」で始まるプロジェクト
+'           年度＋上期下期　：list_key が「2026|下期|」で始まるプロジェクト
+'
+'  ※A列（年度）の入力規則は今のまま（変更不要）
+'  ※手順2・3で「元の値はエラーと判断されます」と出た場合
+'    → 2行目の A列・B列に、91_ProjectM に無い組み合わせが入っている。
+'      A2・B2 を空欄にしてから設定し直す
+'  ※一覧に無い組み合わせを入力した行では、プルダウンが空になる
+'  ※91_ProjectM は事業所ごとに行があるため、C列のプルダウンには同じ project_id が
+'    事業所の数だけ並ぶ（今の L_ProjectID と同じ）
+'  ※一覧は M80 を実行するたびに最新になる（入力規則の設定は1回だけで良い）
+'  ※前の版で作った「98_PeriodList」シートが残っている場合は、削除して良い
+'==================================================================
 
-【前提（今のシート・データ）】
-  ・81シート　：C列 プロジェクトID ／ D列 テンプレート名 ／ E列 事業所名
-  ・93_TemplateID：A列 project_id ／ B列 template_id ／ C列 テンプレート名
-                    M80 で project_id 順に並んでいる
-  ・92_LocationID：A列 project_id ／ B列 location_id ／ C列 事業所名
-                    M80 で project_id 順に並んでいる
-  ※テンプレート名は 91_ProjectM ではなく 93_TemplateID の C列から取る
-    （91_ProjectM の C列は project_id のため）
+Option Explicit
 
-【しくみ】
-  プロジェクトIDあり：93（92）の A列でそのプロジェクトの最初の行を探し（MATCH）、
-                      そのプロジェクトの行数（COUNTIF）だけ C列を切り出す（OFFSET）
-                      → 同じプロジェクトの行は続いているので、そのプロジェクトの
-                        テンプレート名（事業所名）だけが出る
-  プロジェクトIDなし：93（92）の C列を全件
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' マッピング関連情報取得
+'
+'   各シートへの書き込み手順（全シート共通）
+'     1. フィルターを解除（絞り込みで隠れている行も対象にする）
+'     2. 非表示の行・列を再表示
+'     3. 見出し行と2行目以降をクリア
+'     4. 取得したデータを貼り付け
+'     5. フィルターを設定
+'     6. DBのテーブルに無い列（HIDE_HEADERS）を非表示
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+' DBのテーブルに無い列（貼り付け後に非表示にする列の見出し）
+Private Const HIDE_HEADERS As String = "|list_key|list_tag_name|half|"
+
+' 13_タグ J列（プルダウン用のタグ名）の見出し
+Private Const TAG_LIST_HEADER As String = "list_tag_name"
+
+' タグ名の中の事業所名を置き換える文字
+Private Const LOCATION_MARK As String = "＊"
+
+Function F_転記元項目マスタ取得() As Long
+
+    Dim Conn As Object
+    Dim Rs As Object
+    Dim WS_Project As Worksheet
+    Dim S_Msg As String
+    Dim S_Ret As VbMsgBoxResult
+    Dim GetAllProject As VbMsgBoxResult
+    Dim StartTime As Single
+    Dim ProcTime As Long
+
+    Dim DB_DSN As String
+    Dim EnvName As String
+
+    Dim ProjectIDList As String
+    Dim ProjectIDDisplay As String
+    Dim ProjectWhere As String
+    Dim ProjectWhereA As String
+
+    ' 年度・上期下期の条件（91_ProjectM＝sihon_egdata_pg_table_project で絞る）
+    Dim InYear As String
+    Dim InHalf As String
+    Dim InProject As String
+    Dim RowCond As String
+    Dim RowLabel As String
+    Dim CondList As String          ' 行ごとの条件を or でつないだもの
+    Dim CondDisplay As String       ' 確認メッセージ用
+    Dim CondCount As Long
+    Dim TargetSQL As String         ' 対象プロジェクトの条件（project_id 用）
+    Dim HitCount As Long
+    Dim CondRows As New Collection  ' 年度・上期下期を含む行（行ごとのチェック用）
+    Dim CondRow As Variant
+    Dim NgCount As Long
+    Dim NgMsg As String
+
+    Dim LastRow As Long
+    Dim RowNo As Long
+    Dim ProjectCount As Long
+    Dim N As Long
+    Dim ColNo As Variant
+
+    Dim ErrNo As Long
+    Dim ErrDesc As String
+
+    On Error GoTo ERR_HANDLER
+
+    StartTime = Timer
+
+    Set WS_Project = Worksheets("80_マッピング関連情報抽出")
+
+    '==============================================================
+    ' 接続先判定
+    '==============================================================
+    Select Case Worksheets("MENU").Range("AR3").Value
+
+        Case 1
+            DB_DSN = "sihon-egdata-dev-postgresql"
+            EnvName = "開発"
+
+        Case 2
+            DB_DSN = "sihon-egdata-it-postgresql"
+            EnvName = "検証"
+
+        Case 3
+            DB_DSN = "sihon-egdata-stg-postgresql"
+            EnvName = "本番"
+
+        Case Else
+            MsgBox "接続先環境を選択してください。", _
+                    vbExclamation, _
+                    "入力エラー"
+
+            F_転記元項目マスタ取得 = -1
+            Exit Function
+
+    End Select
+
+    '==============================================================
+    ' 本番環境の警告
+    '   本番のときだけ表示（開発・検証は表示しない）
+    '   はい → 後続処理へ／いいえ → 何もせずに終了
+    '==============================================================
+    If Not 本番接続確認(EnvName) Then Exit Function
+
+    '==============================================================
+    ' 対象プロジェクトの条件を取得（80シート）
+    '   A列：年度 / B列：上期下期 / C列：project_id
+    '
+    '   1行が1つの条件。入力した項目はすべて満たすプロジェクトが対象
+    '     ・project_id のみ   → 指定した project_id（今までと同じ）
+    '     ・年度のみ         → 91_ProjectM の years が一致するプロジェクト
+    '     ・上期下期のみ     → 91_ProjectM の project_name に「上期」「下期」を
+    '                          含むプロジェクト（先頭・中間・末尾どこでも可）
+    '     ・組み合わせ       → 入力した項目をすべて満たすプロジェクト
+    '   複数行ある場合は、どれか1行に当てはまれば対象（or）
+    '   3列とも空欄の行は読み飛ばす
+    '==============================================================
+    LastRow = 1
+
+    For Each ColNo In Array("A", "B", "C")
+        N = WS_Project.Cells(WS_Project.Rows.Count, ColNo).End(xlUp).Row
+        If N > LastRow Then LastRow = N
+    Next ColNo
+
+    For RowNo = 2 To LastRow
+
+        InYear = Trim(CStr(WS_Project.Cells(RowNo, "A").Value))
+        InHalf = Trim(CStr(WS_Project.Cells(RowNo, "B").Value))
+        InProject = Trim(CStr(WS_Project.Cells(RowNo, "C").Value))
+
+        If InYear & InHalf & InProject = "" Then GoTo NEXT_PROJECT_ROW
+
+        ' 「2026年度」と入力された場合も「2026」として扱う
+        If Right$(InYear, 2) = "年度" Then InYear = Trim(Left$(InYear, Len(InYear) - 2))
+
+        ' 上期下期は「上期」「下期」のみ
+        If InHalf <> "" And InHalf <> "上期" And InHalf <> "下期" Then
+
+            MsgBox "80_マッピング関連情報抽出の上期下期は「上期」または「下期」を指定してください。" & vbCrLf & _
+                   "行：" & RowNo & vbCrLf & _
+                   "上期下期：" & InHalf, vbExclamation, "入力エラー"
+            Exit Function
+
+        End If
+
+        If InYear = "" And InHalf = "" Then
+
+            '------------------------------------------------------
+            ' project_id のみ（今までと同じ）
+            '------------------------------------------------------
+            If ProjectIDList <> "" Then ProjectIDList = ProjectIDList & ","
+
+            ProjectIDList = ProjectIDList & "'" & Replace(InProject, "'", "''") & "'"
+
+            ProjectIDDisplay = ProjectIDDisplay & "　" & InProject & vbCrLf
+
+            ProjectCount = ProjectCount + 1
+
+        Else
+
+            '------------------------------------------------------
+            ' 年度・上期下期を含む条件
+            '------------------------------------------------------
+            RowCond = ""
+            RowLabel = ""
+
+            If InYear <> "" Then
+                RowCond = RowCond & " and cast(px.years as varchar) = '" & Replace(InYear, "'", "''") & "'"
+                RowLabel = RowLabel & InYear & "年度"
+            End If
+
+            If InHalf <> "" Then
+                RowCond = RowCond & " and px.project_name like '%" & InHalf & "%'"
+                If RowLabel <> "" Then RowLabel = RowLabel & "・"
+                RowLabel = RowLabel & InHalf
+            End If
+
+            If InProject <> "" Then
+                RowCond = RowCond & " and px.project_id = '" & Replace(InProject, "'", "''") & "'"
+                RowLabel = InProject & "（" & RowLabel & "）"
+            Else
+                RowLabel = RowLabel & "のプロジェクト"
+            End If
+
+            ' 先頭の " and " を外して ( ) でくくる
+            RowCond = "(" & Mid$(RowCond, 6) & ")"
+
+            If CondList <> "" Then CondList = CondList & " or "
+            CondList = CondList & RowCond
+
+            CondDisplay = CondDisplay & "　" & RowLabel & vbCrLf
+
+            CondCount = CondCount + 1
+
+            ' 行ごとのチェック用に記録（行番号, 条件, project_id, 年度, 上期下期）
+            CondRows.Add Array(RowNo, RowCond, InProject, InYear, InHalf)
+
+        End If
+
+NEXT_PROJECT_ROW:
+    Next RowNo
+
+    '==============================================================
+    ' WHERE句作成
+    '   project_id のみの行     → project_id IN (...)
+    '   年度・上期下期を含む行 → project_id IN (91_ProjectM から条件で抽出)
+    '==============================================================
+    TargetSQL = ""
+
+    If ProjectIDList <> "" Then
+        TargetSQL = "{COL} IN (" & ProjectIDList & ")"
+    End If
+
+    If CondList <> "" Then
+
+        If TargetSQL <> "" Then TargetSQL = TargetSQL & " or "
+
+        TargetSQL = TargetSQL & _
+            "{COL} IN (select px.project_id from sihon_egdata_pg_table_project px " & _
+            "where " & CondList & ")"
+
+    End If
+
+    If TargetSQL <> "" Then
+
+        ProjectWhere = " where (" & Replace(TargetSQL, "{COL}", "project_id") & ") "
+        ProjectWhereA = " where (" & Replace(TargetSQL, "{COL}", "a.project_id") & ") "
+
+    Else
+
+        ProjectWhere = ""
+        ProjectWhereA = ""
+
+    End If
+
+    '==============================================================
+    ' 確認メッセージ
+    '   3列とも未入力       → 全プロジェクトを対象にして良いか
+    '   年度のみ           → XXXX年度のプロジェクトを対象にして良いか
+    '   上期下期のみ       → 上期（下期）のプロジェクトを対象にして良いか
+    '   project_id のみ    → 今までと同じ（ProjectIDの一覧）
+    '==============================================================
+    S_Msg = "接続先：" & EnvName & "環境DB" & vbCrLf & vbCrLf
+
+    If TargetSQL = "" Then
+
+        S_Msg = S_Msg & _
+            "年度・上期下期・project_id が入力されていません。" & vbCrLf & vbCrLf & _
+            "全プロジェクトを対象にして宜しいですか？"
+
+    Else
+
+        If ProjectCount > 0 Then
+            S_Msg = S_Msg & _
+                "ProjectID件数：" & ProjectCount & "件" & vbCrLf & _
+                ProjectIDDisplay & vbCrLf
+        End If
+
+        If CondCount > 0 Then
+            S_Msg = S_Msg & _
+                "年度・上期下期の条件：" & CondCount & "件" & vbCrLf & _
+                CondDisplay & vbCrLf
+        End If
+
+        S_Msg = S_Msg & "上記のプロジェクトを対象にして宜しいですか？"
+
+    End If
+
+    '==============================================================
+    ' DB接続
+    '   年度・上期下期を含む行がある場合は、確認メッセージの前に接続して
+    '   行ごとの整合性チェックを行う
+    '==============================================================
+    Set Conn = CreateObject("ADODB.Connection")
+
+    Conn.Open "DSN=" & DB_DSN & ";"
+
+    '==============================================================
+    ' 年度・上期下期の整合性チェック（1行ずつ）
+    '   ・project_id ＋ 年度・上期下期 の行
+    '       → そのプロジェクトが年度・上期下期に合っているか
+    '         合っていなければ、プロジェクトの実際の年度・プロジェクト名を表示
+    '   ・年度・上期下期のみの行
+    '       → 当てはまるプロジェクトが1件以上あるか
+    '   1行でも合わなければ、シートを書き換えずに終了する
+    '==============================================================
+    For Each CondRow In CondRows
+
+        Set Rs = Conn.Execute( _
+            "select count(*) as cnt from sihon_egdata_pg_table_project px where " & CondRow(1))
+
+        HitCount = CLng(Rs.Fields("cnt").Value)
+
+        Rs.Close
+        Set Rs = Nothing
+
+        If HitCount = 0 Then
+
+            NgCount = NgCount + 1
+
+            If CondRow(2) <> "" Then
+
+                ' プロジェクトの実際の年度・プロジェクト名
+                Set Rs = Conn.Execute( _
+                    "select years, project_name from sihon_egdata_pg_table_project " & _
+                    "where project_id = '" & Replace(CondRow(2), "'", "''") & "' " & _
+                    "order by years limit 1")
+
+                If Rs.EOF Then
+                    NgMsg = NgMsg & "　行" & CondRow(0) & "：" & CondRow(2) & _
+                            " はプロジェクトマスタにありません。" & vbCrLf
+                Else
+                    NgMsg = NgMsg & "　行" & CondRow(0) & "：" & CondRow(2) & " は " & _
+                            Left$(Trim$(Rs.Fields("years").Value & ""), 4) & "年度" & _
+                            "（" & Rs.Fields("project_name").Value & "）です。" & _
+                            "入力：" & InputLabel(CStr(CondRow(3)), CStr(CondRow(4))) & vbCrLf
+                End If
+
+                Rs.Close
+                Set Rs = Nothing
+
+            Else
+
+                NgMsg = NgMsg & "　行" & CondRow(0) & "：" & _
+                        InputLabel(CStr(CondRow(3)), CStr(CondRow(4))) & _
+                        " のプロジェクトはありません。" & vbCrLf
+
+            End If
+
+        End If
+
+    Next CondRow
+
+    If NgCount > 0 Then
+
+        Conn.Close
+        Set Conn = Nothing
+
+        MsgBox "年度・上期下期とプロジェクトIDが合っていない行があります（" & NgCount & "件）。" & vbCrLf & vbCrLf & _
+               NgMsg & vbCrLf & _
+               "80_マッピング関連情報抽出の入力を見直してください。" & vbCrLf & _
+               "シートは更新していません。", _
+               vbExclamation, "入力エラー"
+
+        Exit Function
+
+    End If
+
+    '==============================================================
+    ' 確認メッセージの表示（いいえ → 接続を閉じて終了）
+    '==============================================================
+    S_Ret = MsgBox(S_Msg, vbYesNo + vbQuestion, "マスタ情報取得")
+
+    If S_Ret = vbNo Then
+        Conn.Close
+        Set Conn = Nothing
+        Exit Function
+    End If
+
+    '==============================================================
+    ' 前回の結果をクリア（MENU）
+    '==============================================================
+    With Worksheets("MENU")
+        .Range("P8").Value = ""
+        .Range("S8").Value = ""
+    End With
+
+    '==============================================================
+    ' 10_転記元項目マスタ
+    ' list_key：プルダウン用の検索キー（project_id|template_name|location_name）
+    ' 同じキー＋input_item_name の1行目だけに設定し、重複行は空にする
+    ' project_id → template_id → location_id の順に並べる
+    '==============================================================
+    出力SQL結果 Conn, _
+    "select a.*, " & _
+    "case when row_number() over (" & _
+    "partition by a.project_id, a.template_id, a.location_id, a.input_item_name " & _
+    "order by a.input_item_id) = 1 " & _
+    "then concat_ws('|', a.project_id, coalesce(t.template_name, ''), coalesce(l.location_name, '')) " & _
+    "end as list_key " & _
+    "from sihon_egdata_pg_table_sourcefield a " & _
+    "left join sihon_egdata_pg_table_template t " & _
+    "on a.project_id = t.project_id and a.template_id = t.template_id " & _
+    "left join (" & _
+    "select p.project_id, b.location_id, b.location_name " & _
+    "from sihon_egdata_pg_table_project p " & _
+    "inner join sihon_egdata_pg_table_basemaster b on p.base_id = b.base_id" & _
+    ") l " & _
+    "on a.project_id = l.project_id and a.location_id = l.location_id " & _
+    ProjectWhereA & _
+    "order by a.project_id, a.template_id, a.location_id, a.input_item_name", _
+    "10_転記元項目マスタ"
+
+    シート仕上げ Worksheets("10_転記元項目マスタ")
+
+    '==============================================================
+    ' 91_ProjectM
+    '==============================================================
+    出力SQL結果 Conn, _
+        "select * from sihon_egdata_pg_table_project " & _
+        "order by project_id, years", _
+        "91_ProjectM"
+
+    ' list_key（年度|上期下期|project_id）を最後の列の右に追加し、
+    ' list_key 順に並べ替える（80シートのプルダウンで使うため）
+    ProjectListKey追加 Worksheets("91_ProjectM")
+
+    シート仕上げ Worksheets("91_ProjectM")
+
+    '==============================================================
+    ' 92_LocationID
+    '==============================================================
+    出力SQL結果 Conn, _
+        "select a.project_id, b.location_id, b.location_name " & _
+        "from sihon_egdata_pg_table_project a " & _
+        "inner join sihon_egdata_pg_table_basemaster b " & _
+        "on a.base_id = b.base_id " & _
+        ProjectWhereA & _
+        "order by a.project_id, b.location_id", _
+        "92_LocationID"
+
+    シート仕上げ Worksheets("92_LocationID")
+
+    '==============================================================
+    ' 93_TemplateID
+    '==============================================================
+    出力SQL結果 Conn, _
+        "select * " & _
+        "from sihon_egdata_pg_table_template " & _
+        ProjectWhere & _
+        "order by project_id, template_id", _
+        "93_TemplateID"
+
+    シート仕上げ Worksheets("93_TemplateID")
+
+    '==============================================================
+    ' 94_InputItemID
+    '==============================================================
+    Set Rs = Conn.Execute( _
+        "select MAX(input_item_id) as max_input_item_id " & _
+        "from sihon_egdata_pg_table_sourcefield " & _
+        "where input_item_id like 'IN00%'")
+
+    シートクリア Worksheets("94_InputItemID")
+
+    With Worksheets("94_InputItemID")
+
+        .Range("A1").Value = "max_input_item_id"
+
+        If IsNull(Rs.Fields("max_input_item_id").Value) Then
+            .Range("A2").Value = "IN0000000000"
+        ElseIf Trim(Rs.Fields("max_input_item_id").Value & "") = "" Then
+            .Range("A2").Value = "IN0000000000"
+        Else
+            .Range("A2").Value = Rs.Fields("max_input_item_id").Value
+        End If
+
+    End With
+
+    シート仕上げ Worksheets("94_InputItemID")
+
+    Rs.Close
+    Set Rs = Nothing
+
+    '==============================================================
+    ' 95_mappingID（MAX)
+    '==============================================================
+    Set Rs = Conn.Execute( _
+        "select MAX(mapping_id) as max_mapping_id " & _
+        "from sihon_egdata_pg_table_mapping " & _
+        "where mapping_id like 'MP00%'")
+
+    シートクリア Worksheets("95_mappingID")
+
+    With Worksheets("95_mappingID")
+
+        .Range("A1").Value = "max_mapping_id"
+
+        If IsNull(Rs.Fields("max_mapping_id").Value) Then
+            .Range("A2").Value = "MP00000000"
+        ElseIf Trim(Rs.Fields("max_mapping_id").Value & "") = "" Then
+            .Range("A2").Value = "MP00000000"
+        Else
+            .Range("A2").Value = Rs.Fields("max_mapping_id").Value
+        End If
+
+    End With
+
+    Rs.Close
+    Set Rs = Nothing
+
+    '==============================================================
+    ' 95_mappingGroupID（MAX)
+    '   95_mappingIDシートのB列に書くため、シートのクリアはしない
+    '==============================================================
+    Set Rs = Conn.Execute( _
+        "select MAX(mapping_group_id) as max_mapping_group_id " & _
+        "from sihon_egdata_pg_table_mapping " & _
+        "where mapping_group_id like 'MG00%'")
+
+    With Worksheets("95_mappingID")
+
+        .Range("B1").Value = "max_mapping_group_id"
+
+        If IsNull(Rs.Fields("max_mapping_group_id").Value) Then
+            .Range("B2").Value = "MG00000000"
+        ElseIf Trim(Rs.Fields("max_mapping_group_id").Value & "") = "" Then
+            .Range("B2").Value = "MG00000000"
+        Else
+            .Range("B2").Value = Rs.Fields("max_mapping_group_id").Value
+        End If
+
+    End With
+
+    シート仕上げ Worksheets("95_mappingID")
+
+    Rs.Close
+    Set Rs = Nothing
+
+    '==============================================================
+    ' 11_マッピング
+    '==============================================================
+    出力SQL結果 Conn, _
+        "select * " & _
+        "from sihon_egdata_pg_table_mapping " & _
+        ProjectWhere & _
+        "order by project_id, template_id, location_id, mapping_group_id, mapping_id", _
+        "11_マッピング"
+
+    シート仕上げ Worksheets("11_マッピング")
+
+    '==============================================================
+    ' 12_転記先項目マスタ
+    ' list_key：プルダウン用の検索キー（project_id|template_name|location_name）
+    ' 同じキー＋item_name の1行目だけに設定し、重複行（12か月分など）は空にする
+    ' project_id → template_id → location_id → years の順に並べる
+    '==============================================================
+    出力SQL結果 Conn, _
+    "select a.*, " & _
+    "case when row_number() over (" & _
+    "partition by a.project_id, a.template_id, a.location_id, a.item_name " & _
+    "order by a.years, a.output_item_id,a.project_id,a.template_id,a.location_id) = 1 " & _
+    "then concat_ws('|', a.project_id, coalesce(t.template_name, ''), coalesce(l.location_name, '')) " & _
+    "end as list_key " & _
+    "from sihon_egdata_pg_table_postingfield a " & _
+    "left join sihon_egdata_pg_table_template t " & _
+    "on a.project_id = t.project_id and a.template_id = t.template_id " & _
+    "left join (" & _
+    "select p.project_id, b.location_id, b.location_name " & _
+    "from sihon_egdata_pg_table_project p " & _
+    "inner join sihon_egdata_pg_table_basemaster b on p.base_id = b.base_id" & _
+    ") l " & _
+    "on a.project_id = l.project_id and a.location_id = l.location_id " & _
+    ProjectWhereA & _
+    "order by a.project_id, a.template_id, a.location_id, a.years", _
+    "12_転記先項目マスタ"
+
+    シート仕上げ Worksheets("12_転記先項目マスタ")
+
+    '==============================================================
+    ' 13_タグ
+    '   list_key：プルダウン用の検索キー
+    '   （project_id|template_name|location_name|file_extension）
+    '     SQLでは location_id で作り、取得後に 92_LocationID の
+    '     B列（location_id）→ C列（location_name）で事業所名に置き換える
+    '   キー順に並べ、同じキーの行が連続するようにする
+    '   （事業所名に置き換えたあと、list_key → tag_name の順に並べ直す）
+    '   J列（list_tag_name）：プルダウンに出すタグ名
+    '     事業所名を含むタグ名 → 事業所名の部分を「＊」に置き換え
+    '     （例：伊電・売電 → ＊・売電）
+    '     事業所名を含まないタグ名 → tag_name と同じ
+    '   ※事業所名は92_LocationIDを使うため、92の取得より後に実行する
+    '==============================================================
+    出力SQL結果 Conn, _
+        "select a.*, " & _
+        "concat_ws('|', a.project_id, coalesce(b.template_name, ''), " & _
+        "coalesce(a.location_id, ''), coalesce(a.file_extension, '')) as list_key " & _
+        "from sihon_egdata_pg_table_tag a " & _
+        "left join sihon_egdata_pg_table_template b " & _
+        "on a.project_id = b.project_id and a.template_id = b.template_id " & _
+        ProjectWhereA & _
+        "order by list_key, a.tag_name", _
+        "13_タグ"
+
+    タグ表示名設定 Worksheets("13_タグ"), Worksheets("92_LocationID")
+
+    ' list_key の location_id を事業所名に置き換えて、並べ直す
+    タグListKey事業所名変換 Worksheets("13_タグ"), Worksheets("92_LocationID")
+
+    シート仕上げ Worksheets("13_タグ")
+
+    ProcTime = CLng(Timer - StartTime)
+
+    '==============================================================
+    ' 結果をMENUに転記
+    '==============================================================
+    With Worksheets("MENU")
+        .Range("P8").Value = EnvName
+        .Range("S8").NumberFormat = "0""秒"""
+        .Range("S8").Value = ProcTime
+    End With
+
+    '==============================================================
+    ' 完了メッセージ表示
+    '==============================================================
+    MsgBox "マッピング関連情報抽出が完了しました。", vbInformation, "完了"
+
+    '==============================================================
+    ' 91以降のシート（91_ProjectM～96_ColorCode など）を非表示
+    '==============================================================
+    参照シート非表示
+
+    F_転記元項目マスタ取得 = 1
+
+    Conn.Close
+
+    Set Conn = Nothing
+    Set WS_Project = Nothing
+
+    Exit Function
+
+ERR_HANDLER:
+
+    ' On Error Resume Next でErrが消えるため、先に退避する
+    ErrNo = Err.Number
+    ErrDesc = Err.Description
+
+    On Error Resume Next
+
+    If Not Rs Is Nothing Then
+        If Rs.State <> 0 Then Rs.Close
+    End If
+
+    If Not Conn Is Nothing Then
+        If Conn.State <> 0 Then Conn.Close
+    End If
+
+    Set Rs = Nothing
+    Set Conn = Nothing
+    Set WS_Project = Nothing
+
+    ' エラーで途中終了した場合も、91以降のシートは非表示にしておく
+    参照シート非表示
+
+    MsgBox ErrNo & vbCrLf & ErrDesc, _
+           vbExclamation, _
+           "エラー"
+
+    F_転記元項目マスタ取得 = -1
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' SQL結果出力
+'   フィルター解除 → クリア → 見出し・データ貼り付け
+'   （フィルター設定・列の非表示は シート仕上げ で行う）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub 出力SQL結果( _
+    ByVal Conn As Object, _
+    ByVal SQL As String, _
+    ByVal SheetName As String)
+
+    Dim Rs As Object
+    Dim WS As Worksheet
+    Dim i As Long
+
+    Set WS = Worksheets(SheetName)
+
+    シートクリア WS
+
+    Set Rs = Conn.Execute(SQL)
+
+    For i = 0 To Rs.Fields.Count - 1
+        WS.Cells(1, i + 1).Value = Rs.Fields(i).Name
+    Next i
+
+    If Not Rs.EOF Then
+        WS.Range("A2").CopyFromRecordset Rs
+    End If
+
+    Rs.Close
+
+    Set Rs = Nothing
+    Set WS = Nothing
+
+End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 91以降のシートを非表示
+'   シート名が「数字2桁_」で始まり、その数字が91以上のシートが対象
+'   （91_ProjectM、92_LocationID、93_TemplateID、94_InputItemID、
+'     95_mappingID、96_ColorCode など。今後追加した97以降も対象）
+'   通常の非表示（xlSheetHidden）なので、シート見出しの右クリック
+'   →「再表示」で表示できる
+'   ※非表示のシートでもプルダウン（入力規則）の参照は動く
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub 参照シート非表示()
+
+    Dim SH As Worksheet
+
+    For Each SH In ThisWorkbook.Worksheets
+        If SH.Name Like "##_*" Then
+            If CLng(Left$(SH.Name, 2)) >= 91 Then
+                If SH.Visible = xlSheetVisible Then SH.Visible = xlSheetHidden
+            End If
+        End If
+    Next SH
+
+End Sub
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' ProjectListKey追加（91_ProjectM 用）
+'   見出しの最終列の右に、行ごとに次の2列を追加する
+'     F列 list_key：「年度|上期下期|project_id」
+'                   例）2026|下期|PJ50000108　／　2026||PJ50000200
+'     G列 half    ：上期下期（上期／下期／空）
+'       年度　　：years の先頭4桁（日付型なら年）
+'       上期下期：project_name に「上期」があれば「上期」、
+'                 「下期」があれば「下期」、どちらも無ければ空
+'   書いたあと、list_key → years の順に並べ替える
+'   ※list_key・half は HIDE_HEADERS に含まれるため、シート仕上げで列が非表示になる
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub ProjectListKey追加(WS As Worksheet)
+
+    Dim LastCol As Long
+    Dim LastRow As Long
+    Dim ColPID As Long
+    Dim ColName As Long
+    Dim ColYears As Long
+    Dim KeyCol As Long
+    Dim C As Long
+    Dim R As Long
+    Dim H As String
+    Dim PID As Variant
+    Dim PName As Variant
+    Dim V As Variant
+    Dim YYYY As String
+    Dim Half As String
+    Dim Data As Variant
+    Dim OutArr() As Variant
+
+    LastCol = WS.Cells(1, WS.Columns.Count).End(xlToLeft).Column
+
+    ' 見出し名で列を探す（列の並びが変わっても動くように）
+    For C = 1 To LastCol
+        H = LCase$(Trim$(CStr(WS.Cells(1, C).Value)))
+        Select Case H
+            Case "project_id":   ColPID = C
+            Case "project_name": ColName = C
+            Case "years":        ColYears = C
+            Case "list_key":     KeyCol = C
+        End Select
+    Next C
+
+    If ColPID = 0 Or ColName = 0 Or ColYears = 0 Then
+        Err.Raise vbObjectError + 910, , _
+            "91_ProjectM に project_id・project_name・years の列が見つかりません。"
+    End If
+
+    If KeyCol = 0 Then KeyCol = LastCol + 1
+
+    WS.Cells(1, KeyCol).Value = "list_key"
+    WS.Cells(1, KeyCol + 1).Value = "half"
+
+    LastRow = WS.Cells(WS.Rows.Count, ColPID).End(xlUp).Row
+    If LastRow < 2 Then Exit Sub
+
+    ' まとめて読み、まとめて書く（行数が多くても速く終わるように）
+    Data = WS.Range(WS.Cells(2, 1), WS.Cells(LastRow, LastCol)).Value
+
+    ReDim OutArr(1 To LastRow - 1, 1 To 2)     ' 1：list_key　2：half
+
+    For R = 1 To LastRow - 1
+
+        PID = Data(R, ColPID)
+        PName = Data(R, ColName)
+        V = Data(R, ColYears)
+
+        OutArr(R, 1) = ""
+        OutArr(R, 2) = ""
+
+        If IsError(PID) Or IsEmpty(PID) Then GoTo NEXT_R
+
+        ' 年度
+        YYYY = ""
+        If Not IsError(V) And Not IsEmpty(V) Then
+            If VarType(V) = vbDate Then
+                YYYY = CStr(Year(V))
+            Else
+                YYYY = Left$(Trim$(CStr(V)), 4)
+            End If
+        End If
+
+        ' 上期下期
+        Half = ""
+        If Not IsError(PName) Then
+            If InStr(1, CStr(PName), "上期", vbBinaryCompare) > 0 Then
+                Half = "上期"
+            ElseIf InStr(1, CStr(PName), "下期", vbBinaryCompare) > 0 Then
+                Half = "下期"
+            End If
+        End If
+
+        OutArr(R, 1) = YYYY & "|" & Half & "|" & Trim$(CStr(PID))
+        OutArr(R, 2) = Half
+
+NEXT_R:
+    Next R
+
+    ' 文字列として書く（「2026|…」が数値・日付に変わらないように）
+    With WS.Range(WS.Cells(2, KeyCol), WS.Cells(LastRow, KeyCol + 1))
+        .NumberFormat = "@"
+        .Value = OutArr
+    End With
+
+    '--------------------------------------------------------------
+    ' list_key → years の順に並べ替える（half 列も一緒に動く）
+    '   80シートの入力規則（OFFSET＋MATCH＋COUNTIF）で
+    '   「2026|*」「2026|下期|*」の行をまとめて切り出すため、
+    '   同じ年度・上期下期の行が続くようにする
+    '--------------------------------------------------------------
+    With WS.Sort
+        .SortFields.Clear
+        .SortFields.Add Key:=WS.Range(WS.Cells(2, KeyCol), WS.Cells(LastRow, KeyCol)), _
+                        SortOn:=xlSortOnValues, Order:=xlAscending, DataOption:=xlSortNormal
+        .SortFields.Add Key:=WS.Range(WS.Cells(2, ColYears), WS.Cells(LastRow, ColYears)), _
+                        SortOn:=xlSortOnValues, Order:=xlAscending, DataOption:=xlSortNormal
+        .SetRange WS.Range(WS.Cells(1, 1), WS.Cells(LastRow, KeyCol + 1))
+        .Header = xlYes
+        .MatchCase = False
+        .Orientation = xlTopToBottom
+        .Apply
+        .SortFields.Clear
+    End With
+
+End Sub
 
 
-------------------------------------------------------------------
- 手順1　テンプレート名（D列）の入力規則
-------------------------------------------------------------------
-  1. 81シートの D2 から下を選択（D2 をクリック → Ctrl＋Shift＋↓）
-  2. 「データ」→「データの入力規則」→「設定」タブ
-  3. 入力値の種類：リスト、元の値に次の式を入力して「OK」
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' シートクリア
+'   フィルター解除 → 非表示の行・列を再表示 → 見出し行と2行目以降をクリア
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub シートクリア(WS As Worksheet)
 
-=IF($C2="",OFFSET('93_TemplateID'!$C$2,0,0,MAX(COUNTA('93_TemplateID'!$A:$A)-1,1),1),OFFSET('93_TemplateID'!$C$1,MATCH($C2,'93_TemplateID'!$A:$A,0)-1,0,COUNTIF('93_TemplateID'!$A:$A,$C2),1))
+    ' フィルター解除（絞り込み中なら全件表示に戻してから外す）
+    If WS.AutoFilterMode Then
+        If WS.FilterMode Then WS.ShowAllData
+        WS.AutoFilterMode = False
+    End If
 
+    ' 非表示の行・列を再表示（前回非表示にした list_key 列など）
+    WS.Columns.Hidden = False
+    WS.Rows.Hidden = False
 
-------------------------------------------------------------------
- 手順2　事業所名（E列）の入力規則
-------------------------------------------------------------------
-  1. 81シートの E2 から下を選択（E2 をクリック → Ctrl＋Shift＋↓）
-  2. 「データ」→「データの入力規則」→「設定」タブ
-  3. 入力値の種類：リスト、元の値に次の式を入力して「OK」
+    ' 見出し行（取得結果で書き直す）
+    '   列数が減った場合に前回の色が残らないよう、背景色も消す
+    WS.Rows(1).ClearContents
+    WS.Rows(1).Interior.Pattern = xlNone
 
-=IF($C2="",OFFSET('92_LocationID'!$C$2,0,0,MAX(COUNTA('92_LocationID'!$A:$A)-1,1),1),OFFSET('92_LocationID'!$C$1,MATCH($C2,'92_LocationID'!$A:$A,0)-1,0,COUNTIF('92_LocationID'!$A:$A,$C2),1))
+    ' 2行目以降
+    WS.Range(WS.Rows(2), WS.Rows(WS.Rows.Count)).ClearContents
 
+End Sub
 
-------------------------------------------------------------------
- 動き
-------------------------------------------------------------------
-  プロジェクトID（C列）  テンプレート名（D列）           事業所名（E列）
-  ---------------------  ------------------------------  ------------------------------
-  PJ50000108             PJ50000108 のテンプレート名     PJ50000108 の事業所名
-  空欄                   93 の全テンプレート名           92 の全事業所名
-                         （プロジェクトの数だけ重複）    （同じ名前があれば重複）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' シート仕上げ
+'   見出し太字・列幅調整 → フィルター設定 → テーブルに無い列を非表示
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub シート仕上げ(WS As Worksheet)
 
+    Dim LastCol As Long
+    Dim LastRow As Long
+    Dim LastCell As Range
+    Dim C As Long
+    Dim H As String
 
-------------------------------------------------------------------
- 注意
-------------------------------------------------------------------
-  ・プロジェクトIDが空欄のときは、一意（重複なし）にはならない
-    入力規則だけでは重複を除けないため、同じテンプレート名・事業所名が
-    プロジェクトの数だけ並ぶ（選んだ値は正しく入る）
-    重複なしにしたい場合は、M80 で 93・92 に重複なしの一覧の列を書き出す
-    （91 の G列 half と同じやり方）必要がある
-  ・プロジェクトIDありのときは、93・92 で同じプロジェクトに同じ名前が
-    2行以上無ければ重複しない
-  ・手順1・2で「元の値はエラーと判断されます」と出た場合
-    → 2行目の C列に、93（92）に無いプロジェクトIDが入っている。
-      C2 を空欄にしてから設定し直す
-  ・93・92 に無いプロジェクトIDを入力した行では、プルダウンが空になる
-  ・93・92 は M80 で project_id 順に並べて取得しているので、並べ替えないこと
-  ・M80 で 93・92 を取得し直すと、一覧も最新になる（設定は1回だけで良い）
+    LastCol = WS.Cells(1, WS.Columns.Count).End(xlToLeft).Column
+
+    If Trim(CStr(WS.Cells(1, LastCol).Value)) = "" Then Exit Sub
+
+    Set LastCell = WS.Cells.Find(What:="*", LookIn:=xlFormulas, _
+                                 SearchOrder:=xlByRows, SearchDirection:=xlPrevious)
+
+    If LastCell Is Nothing Then
+        LastRow = 1
+    Else
+        LastRow = LastCell.Row
+    End If
+
+    ' 見出し：太字・背景色 #9BC2E6（見出しのある列だけ）
+    WS.Rows(1).Font.Bold = True
+    WS.Range(WS.Cells(1, 1), WS.Cells(1, LastCol)).Interior.Color = RGB(&H9B, &HC2, &HE6)
+
+    WS.Columns.AutoFit
+
+    ' フィルター設定（見出し行～最終行）
+    WS.Range(WS.Cells(1, 1), WS.Cells(LastRow, LastCol)).AutoFilter
+
+    ' DBのテーブルに無い列を非表示
+    For C = 1 To LastCol
+        H = "|" & LCase$(Trim$(CStr(WS.Cells(1, C).Value))) & "|"
+        If InStr(HIDE_HEADERS, H) > 0 Then
+            WS.Columns(C).Hidden = True
+        End If
+    Next C
+
+End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 13_タグ：list_key の location_id を事業所名に置き換える
+'   list_key（project_id|template_name|location_id|file_extension）の
+'   location_id 部分を、92_LocationID の B列（location_id）で探し、
+'   該当する C列（location_name）に置き換える
+'     例）PJ50000108|請求書A|LO0000012|pdf → PJ50000108|請求書A|伊電|pdf
+'   ・location_id が空欄の行 → 空欄のまま
+'   ・92_LocationID に無い location_id → location_id のまま（消さない）
+'   置き換えたあと、list_key → tag_name の順に並べ直す
+'   （同じキーの行が連続するように。プルダウンの OFFSET＋MATCH＋COUNTIF 用）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub タグListKey事業所名変換(WS As Worksheet, WS_Loc As Worksheet)
+
+    Dim ColKey As Long
+    Dim ColTag As Long
+    Dim ColProject As Long
+    Dim LastRow As Long
+    Dim LastCol As Long
+    Dim LocLast As Long
+    Dim LocName As Object       ' location_id → location_name
+    Dim LocData As Variant
+    Dim Data As Variant
+    Dim Parts() As String
+    Dim N As Long
+    Dim R As Long
+    Dim LocID As String
+
+    ColKey = 見出し列(WS, "list_key")
+    ColTag = 見出し列(WS, "tag_name")
+    ColProject = 見出し列(WS, "project_id")
+
+    If ColKey = 0 Or ColTag = 0 Or ColProject = 0 Then
+        Err.Raise vbObjectError + 3001, , _
+            "13_タグに list_key・tag_name・project_id のいずれかの列がありません。"
+    End If
+
+    LastRow = WS.Cells(WS.Rows.Count, ColProject).End(xlUp).Row
+    If LastRow < 2 Then Exit Sub
+
+    '--------------------------------------------------------------
+    ' 92_LocationID：B列 location_id → C列 location_name
+    '   同じ location_id が複数行ある場合は最初の行の事業所名を使う
+    '--------------------------------------------------------------
+    Set LocName = CreateObject("Scripting.Dictionary")
+
+    LocLast = WS_Loc.Cells(WS_Loc.Rows.Count, "B").End(xlUp).Row
+
+    If LocLast >= 2 Then
+
+        LocData = WS_Loc.Range("B2:C" & LocLast).Value
+
+        For R = 1 To UBound(LocData, 1)
+            LocID = Trim$(CStr(LocData(R, 1)))
+            If LocID <> "" Then
+                If Not LocName.Exists(LocID) Then LocName.Add LocID, Trim$(CStr(LocData(R, 2)))
+            End If
+        Next R
+
+    End If
+
+    '--------------------------------------------------------------
+    ' list_key の後ろから2つ目（location_id）を置き換える
+    '   template_name に「|」が含まれても崩れないように、
+    '   先頭（project_id）と末尾2つ（location_id・file_extension）で判断する
+    '--------------------------------------------------------------
+    Data = WS.Range(WS.Cells(2, ColKey), WS.Cells(LastRow, ColKey)).Value
+
+    For R = 1 To UBound(Data, 1)
+
+        If Not IsError(Data(R, 1)) Then
+
+            Parts = Split(CStr(Data(R, 1)), "|")
+            N = UBound(Parts)
+
+            If N >= 3 Then
+                LocID = Trim$(Parts(N - 1))
+                If LocID <> "" Then
+                    If LocName.Exists(LocID) Then
+                        Parts(N - 1) = LocName(LocID)
+                        Data(R, 1) = Join(Parts, "|")
+                    End If
+                End If
+            End If
+
+        End If
+
+    Next R
+
+    With WS.Range(WS.Cells(2, ColKey), WS.Cells(LastRow, ColKey))
+        .NumberFormat = "@"
+        .Value = Data
+    End With
+
+    '--------------------------------------------------------------
+    ' list_key → tag_name の順に並べ直す（全列一緒に動かす）
+    '--------------------------------------------------------------
+    LastCol = WS.Cells(1, WS.Columns.Count).End(xlToLeft).Column
+
+    With WS.Sort
+        .SortFields.Clear
+        .SortFields.Add Key:=WS.Range(WS.Cells(2, ColKey), WS.Cells(LastRow, ColKey)), _
+                        SortOn:=xlSortOnValues, Order:=xlAscending, DataOption:=xlSortNormal
+        .SortFields.Add Key:=WS.Range(WS.Cells(2, ColTag), WS.Cells(LastRow, ColTag)), _
+                        SortOn:=xlSortOnValues, Order:=xlAscending, DataOption:=xlSortNormal
+        .SetRange WS.Range(WS.Cells(1, 1), WS.Cells(LastRow, LastCol))
+        .Header = xlYes
+        .MatchCase = False
+        .Orientation = xlTopToBottom
+        .Apply
+        .SortFields.Clear
+    End With
+
+End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 13_タグ：プルダウン用タグ名（list_tag_name）を最終列の次に作成
+'   ・タグ名に事業所名が含まれる → 事業所名の部分を「＊」に置き換える
+'       例）伊電・売電 → ＊・売電
+'   ・含まれない → tag_name と同じ値
+'   事業所名の判定（92_LocationID：A project_id／B location_id／C location_name）
+'     1. その行の location_id の事業所名を含むか
+'     2. 含まなければ、同じプロジェクトの事業所名（長い名前から順に）を含むか
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub タグ表示名設定(WS As Worksheet, WS_Loc As Worksheet)
+
+    Dim ColProject As Long
+    Dim ColLocation As Long
+    Dim ColTag As Long
+    Dim ColOut As Long
+    Dim LastRow As Long
+    Dim LocLast As Long
+
+    Dim LocByID As Object       ' project_id|location_id → location_name
+    Dim LocByProject As Object  ' project_id → 事業所名の配列（長い順）
+    Dim TmpList As Object       ' project_id → Collection（作業用）
+
+    Dim LocData As Variant
+    Dim Data As Variant
+    Dim OutArr() As Variant
+
+    Dim R As Long
+    Dim i As Long
+    Dim P As String
+    Dim L As String
+    Dim T As String
+    Dim Nm As String
+    Dim Key As Variant
+    Dim Names As Variant
+    Dim Col As Collection
+
+    ColProject = 見出し列(WS, "project_id")
+    ColLocation = 見出し列(WS, "location_id")
+    ColTag = 見出し列(WS, "tag_name")
+
+    If ColProject = 0 Or ColTag = 0 Then
+        Err.Raise vbObjectError + 3000, , _
+            "13_タグに project_id または tag_name の列がありません。"
+    End If
+
+    ' 最終列の次（list_key の次＝J列）に作成
+    ColOut = WS.Cells(1, WS.Columns.Count).End(xlToLeft).Column + 1
+    WS.Cells(1, ColOut).Value = TAG_LIST_HEADER
+
+    LastRow = WS.Cells(WS.Rows.Count, ColProject).End(xlUp).Row
+    If LastRow < 2 Then Exit Sub
+
+    '==============================================================
+    ' 92_LocationID から事業所名を読み込み
+    '==============================================================
+    Set LocByID = CreateObject("Scripting.Dictionary")
+    Set LocByProject = CreateObject("Scripting.Dictionary")
+    Set TmpList = CreateObject("Scripting.Dictionary")
+
+    LocLast = WS_Loc.Cells(WS_Loc.Rows.Count, "A").End(xlUp).Row
+
+    If LocLast >= 2 Then
+
+        LocData = WS_Loc.Range("A2:C" & LocLast).Value
+
+        For R = 1 To UBound(LocData, 1)
+
+            P = Trim$(CStr(LocData(R, 1)))
+            L = Trim$(CStr(LocData(R, 2)))
+            Nm = Trim$(CStr(LocData(R, 3)))
+
+            ' 空の事業所名は判定に使わない（空文字は必ず一致してしまうため）
+            If P <> "" And Nm <> "" Then
+
+                If Not LocByID.Exists(P & "|" & L) Then
+                    LocByID.Add P & "|" & L, Nm
+                End If
+
+                If Not TmpList.Exists(P) Then
+                    TmpList.Add P, New Collection
+                End If
+                TmpList(P).Add Nm
+
+            End If
+
+        Next R
+
+    End If
+
+    ' プロジェクトごとに事業所名を長い順に並べる（「伊」より「伊電」を先に判定）
+    For Each Key In TmpList.Keys
+        Set Col = TmpList(Key)
+        ReDim Names(1 To Col.Count)
+        For i = 1 To Col.Count
+            Names(i) = Col(i)
+        Next i
+        長さ順ソート Names
+        LocByProject.Add Key, Names
+    Next Key
+
+    '==============================================================
+    ' タグ名ごとに表示名を作成
+    '==============================================================
+    Data = WS.Range(WS.Cells(2, 1), WS.Cells(LastRow, ColOut - 1)).Value
+
+    ReDim OutArr(1 To UBound(Data, 1), 1 To 1)
+
+    For R = 1 To UBound(Data, 1)
+
+        P = Trim$(CStr(Data(R, ColProject)))
+        T = CStr(Data(R, ColTag))
+        If ColLocation > 0 Then
+            L = Trim$(CStr(Data(R, ColLocation)))
+        Else
+            L = ""
+        End If
+
+        Nm = ""
+
+        ' 1. その行の事業所名
+        If LocByID.Exists(P & "|" & L) Then
+            If InStr(1, T, LocByID(P & "|" & L), vbBinaryCompare) > 0 Then
+                Nm = LocByID(P & "|" & L)
+            End If
+        End If
+
+        ' 2. 同じプロジェクトの事業所名（長い順）
+        If Nm = "" And LocByProject.Exists(P) Then
+            Names = LocByProject(P)
+            For i = LBound(Names) To UBound(Names)
+                If InStr(1, T, Names(i), vbBinaryCompare) > 0 Then
+                    Nm = Names(i)
+                    Exit For
+                End If
+            Next i
+        End If
+
+        If Nm <> "" Then
+            OutArr(R, 1) = Replace(T, Nm, LOCATION_MARK, 1, 1, vbBinaryCompare)
+        Else
+            OutArr(R, 1) = T
+        End If
+
+    Next R
+
+    With WS.Cells(2, ColOut).Resize(UBound(OutArr, 1), 1)
+        .NumberFormat = "@"
+        .Value = OutArr
+    End With
+
+End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 見出し行（1行目）から列番号を取得（見つからなければ 0）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 見出し列(WS As Worksheet, HeaderName As String) As Long
+
+    Dim LastCol As Long
+    Dim C As Long
+
+    LastCol = WS.Cells(1, WS.Columns.Count).End(xlToLeft).Column
+
+    For C = 1 To LastCol
+        If LCase$(Trim$(CStr(WS.Cells(1, C).Value))) = LCase$(HeaderName) Then
+            見出し列 = C
+            Exit Function
+        End If
+    Next C
+
+    見出し列 = 0
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 文字列の配列を長い順に並べる（同じ長さは元の順）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub 長さ順ソート(Arr As Variant)
+
+    Dim i As Long
+    Dim j As Long
+    Dim Tmp As Variant
+
+    For i = LBound(Arr) + 1 To UBound(Arr)
+        Tmp = Arr(i)
+        j = i - 1
+        Do While j >= LBound(Arr)
+            If Len(Arr(j)) >= Len(Tmp) Then Exit Do
+            Arr(j + 1) = Arr(j)
+            j = j - 1
+        Loop
+        Arr(j + 1) = Tmp
+    Next i
+
+End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 入力した年度・上期下期の表示名（エラーメッセージ用）
+'   例）2025年度・下期／2025年度／下期
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function InputLabel(ByVal InYear As String, ByVal InHalf As String) As String
+
+    Dim S As String
+
+    If InYear <> "" Then S = InYear & "年度"
+
+    If InHalf <> "" Then
+        If S <> "" Then S = S & "・"
+        S = S & InHalf
+    End If
+
+    InputLabel = S
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 本番環境の接続確認（このモジュール専用：Private）
+'   本番のときだけ警告を出す（開発・検証は何も出さずに True）
+'   「はい」なら True、「いいえ」なら False
+'   ボタンの初期選択は「いいえ」（Enter の押し続けで実行されないように）
+'   ※各モジュールに Private で持たせるので、他のモジュールに同じ名前が
+'     あっても名前の重複エラーにならない
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 本番接続確認(ByVal EnvName As String) As Boolean
+
+    If EnvName <> "本番" Then
+        本番接続確認 = True
+        Exit Function
+    End If
+
+    本番接続確認 = (MsgBox( _
+        "本番環境DBに接続しますが宜しいですか？" & vbCrLf & vbCrLf & _
+        "実行した更新・削除処理は即座に本番データへ反映され、元に戻すことはできません。" & vbCrLf & _
+        "操作内容を十分に確認したうえで実行してください。", _
+        vbYesNo + vbExclamation + vbDefaultButton2, _
+        "本番環境への接続") = vbYes)
+
+End Function
+
