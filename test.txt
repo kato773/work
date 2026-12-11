@@ -365,7 +365,7 @@ NEXT_CHECK:
         TargetAns = MsgBox( _
             "プロジェクトIDが入力されていない行があります。" & vbCrLf & _
             "次のプロジェクトを対象にしてINSERTデータを生成します。" & vbCrLf & vbCrLf & _
-            "※テンプレート名（事業所名）が無いプロジェクトは読み飛ばします。" & vbCrLf & vbCrLf & _
+            TargetMsg & vbCrLf & _
             "宜しいですか？", _
             vbYesNo + vbQuestion + vbDefaultButton2, _
             "対象プロジェクトの確認")
