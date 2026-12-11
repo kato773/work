@@ -1,240 +1,104 @@
-Option Explicit
+==================================================================
+ 年度プルダウン 設定手順（VBAなし：関数＋名前の管理＋データの入力規則）
+==================================================================
 
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 年度リスト
-'
-'   91_ProjectM の E列（years）から先頭4桁（YYYY）を取り出し、
-'   重複を除いて昇順に並べたものを「年度」のプルダウンに使う
-'
-'   しくみ
-'     1. 97_YearList シート（無ければ自動作成・非表示）の A2 以降に
-'        YYYY の一覧を書く
-'     2. 名前「L_Years」をその一覧の範囲に向ける
-'          =OFFSET('97_YearList'!$A$2,0,0,MAX(COUNTA('97_YearList'!$A:$A)-1,1),1)
-'     3. 各シートの「年度」列のデータの入力規則は =L_Years を参照する
-'        （一覧が増減しても、入力規則を設定し直す必要はない）
-'
-'   呼び出し
-'     ・年度リスト作成        ：M80（マッピング関連情報取得）で 91_ProjectM を
-'                               取得した直後に呼ぶ（1行追加）。単独で実行しても良い
-'     ・年度入力規則設定      ：80～84シートの「年度」列に入力規則を設定する
-'                               （最初に1回だけ実行すれば良い）
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+【前提】
+  ・Microsoft 365 または Excel 2021 以降（UNIQUE・SORT・FILTER 関数を使う）
+  ・確認方法：任意のセルに =UNIQUE({1;1;2}) と入力し、1 と 2 が縦に表示されればOK
+  ・VBAの「年度リスト」モジュール、M80 への「年度リスト作成」の1行追加は不要
 
-Private Const SHEET_PROJECT As String = "91_ProjectM"
-Private Const COL_YEARS As String = "E"             ' 91_ProjectM の years
+【しくみ】
+  91_ProjectM の E列（years）
+    → 先頭4桁（YYYY）を取り出す → 重複を除く → 昇順に並べる
+    → 97_YearList シートの A2 から下に自動で広がる（スピル）
+    → 名前「L_Years」で参照
+    → 各シートの「年度」列の入力規則は =L_Years
 
-Private Const SHEET_YEARLIST As String = "97_YearList"
-Private Const YEAR_NAME As String = "L_Years"
 
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 年度リスト作成
-'   91_ProjectM の years → YYYY（一意・昇順）→ 97_YearList → 名前 L_Years
-'   戻り値：一覧に書いた年度の件数
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Public Function 年度リスト作成() As Long
+------------------------------------------------------------------
+ 手順1　一覧を作るシートを用意する
+------------------------------------------------------------------
+  1. シートを新規作成し、シート名を「97_YearList」にする
+     ※91_ProjectM は M80 実行のたびにクリアされるため、数式は別シートに置く
+  2. A1 に「years」と入力
+  3. A2 に次の数式を入力（A2 から下に自動で広がる）
 
-    Dim WS_Project As Worksheet
-    Dim WS_List As Worksheet
-    Dim LastRow As Long
-    Dim R As Long
-    Dim V As Variant
-    Dim YYYY As String
-    Dim Years As Object
-    Dim Keys As Variant
-    Dim OutArr() As Variant
-    Dim i As Long
-    Dim j As Long
-    Dim Tmp As Variant
+=IFERROR(SORT(UNIQUE(--LEFT(FILTER('91_ProjectM'!$E$2:$E$100000,'91_ProjectM'!$E$2:$E$100000<>""),4))),"")
 
-    Set WS_Project = ThisWorkbook.Worksheets(SHEET_PROJECT)
-    Set Years = CreateObject("Scripting.Dictionary")
+     ・FILTER   ：空欄を除く
+     ・LEFT(…,4)：先頭4桁（YYYY）を取り出す
+     ・--       ：数値に変える
+     ・UNIQUE   ：重複を除く
+     ・SORT     ：昇順に並べる
+     ・IFERROR  ：91_ProjectM が空のときは空欄にする
 
-    '==============================================================
-    ' years から YYYY を取り出す（重複なし）
-    '   「2026」「202604」「2026/04」「2026年度」などは先頭4桁を使う
-    '   日付型の場合は年を使う
-    '   先頭4桁が数字でないものは読み飛ばす
-    '==============================================================
-    LastRow = WS_Project.Cells(WS_Project.Rows.Count, COL_YEARS).End(xlUp).Row
+     ※years が日付型の場合は、LEFT の代わりに YEAR を使う
+=IFERROR(SORT(UNIQUE(YEAR(FILTER('91_ProjectM'!$E$2:$E$100000,'91_ProjectM'!$E$2:$E$100000<>"")))),"")
 
-    For R = 2 To LastRow
+     ※A2 の下（A3 以降）には何も入力しないこと（#SPILL! エラーになる）
 
-        V = WS_Project.Cells(R, COL_YEARS).Value
 
-        If IsError(V) Or IsEmpty(V) Then GoTo NEXT_R
+------------------------------------------------------------------
+ 手順2　名前の管理で「L_Years」を変更する
+------------------------------------------------------------------
+  1. 「数式」タブ →「名前の管理」
+  2. 「L_Years」を選んで「編集」
+  3. 参照範囲を次のように変更して「OK」
 
-        If VarType(V) = vbDate Then
-            YYYY = CStr(Year(V))
-        Else
-            YYYY = Left$(Trim$(CStr(V)), 4)
-        End If
+='97_YearList'!$A$2#
 
-        If YYYY Like "####" Then
-            If Not Years.Exists(YYYY) Then Years.Add YYYY, True
-        End If
+     ・最後の「#」は「A2 から広がった範囲すべて」という意味
+     ・件数が増減しても自動で追従する
+     ・「L_Years」が無い場合は「新規作成」で同じ名前・参照範囲で作る
 
-NEXT_R:
-    Next R
 
-    '==============================================================
-    ' 97_YearList シート（無ければ作る）
-    '==============================================================
-    Set WS_List = GetYearListSheet()
+------------------------------------------------------------------
+ 手順3　各シートの「年度」列にデータの入力規則を設定する
+------------------------------------------------------------------
+  対象範囲：
+    ・80_マッピング関連情報抽出           A2 から下
+    ・81_転記元項目名（想定値）登録       A2 から下
+    ・82_マッピング設定登録               A2 から下
+    ・83_タグ色変更                       A2 から下
+    ・84_転記元項目、マッピング設定削除   A3 から下
 
-    WS_List.Cells.ClearContents
+  1. 対象範囲を選択（例：A2 をクリック → Ctrl＋Shift＋↓）
+  2. 「データ」タブ →「データの入力規則」
+  3. 「設定」タブ
+       入力値の種類：リスト
+       元の値　　　：
 
-    WS_List.Range("A1").Value = "years"
+=L_Years
 
-    If Years.Count > 0 Then
+  4. 「エラー メッセージ」タブ（任意）
+       タイトル：年度
+       メッセージ：一覧にある年度を選択してください。
+  5. 「OK」
 
-        '----------------------------------------------------------
-        ' 昇順に並べる（件数が少ないので単純な並べ替え）
-        '----------------------------------------------------------
-        Keys = Years.Keys
+  ※80 シートはもともと =L_Years なので、手順2だけで新しい一覧に切り替わる
 
-        For i = LBound(Keys) To UBound(Keys) - 1
-            For j = i + 1 To UBound(Keys)
-                If CLng(Keys(j)) < CLng(Keys(i)) Then
-                    Tmp = Keys(i)
-                    Keys(i) = Keys(j)
-                    Keys(j) = Tmp
-                End If
-            Next j
-        Next i
 
-        '----------------------------------------------------------
-        ' A2 以降に書く（数値で書く）
-        '----------------------------------------------------------
-        ReDim OutArr(1 To Years.Count, 1 To 1)
+------------------------------------------------------------------
+ 手順4　97_YearList シートを非表示にする（任意）
+------------------------------------------------------------------
+  シート見出しを右クリック →「非表示」
+  ※M80 は 91 以降のシートを最後に自動で非表示にするので、そのままでも良い
 
-        For i = 0 To UBound(Keys)
-            OutArr(i + 1, 1) = CLng(Keys(i))
-        Next i
 
-        WS_List.Range("A2").Resize(Years.Count, 1).Value = OutArr
+------------------------------------------------------------------
+ 確認
+------------------------------------------------------------------
+  1. M80（マッピング関連情報取得）を実行して 91_ProjectM を取得
+  2. 97_YearList の A2 から下に、年度（例：2025、2026）が昇順で表示されること
+  3. 80～84 シートの年度セルでプルダウンに同じ一覧が出ること
 
-    End If
 
-    '==============================================================
-    ' 名前 L_Years を 97_YearList の一覧に向ける
-    '==============================================================
-    Call SetYearName
-
-    年度リスト作成 = Years.Count
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 年度入力規則設定（最初に1回だけ実行）
-'   80～84シートの「年度」列（A列）に、リスト =L_Years の入力規則を設定する
-'   ※既にある A列の入力規則は置き換える
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Public Sub 年度入力規則設定()
-
-    Dim Targets As Variant
-    Dim T As Variant
-    Dim WS As Worksheet
-    Dim StartRow As Long
-    Dim Done As String
-
-    On Error GoTo ERR_HANDLER
-
-    ' 一覧と名前を先に用意する（91_ProjectM が空でも名前は作られる）
-    Call 年度リスト作成
-
-    ' シート名 | 入力の開始行
-    Targets = Array( _
-        "80_マッピング関連情報抽出|2", _
-        "81_転記元項目名（想定値）登録|2", _
-        "82_マッピング設定登録|2", _
-        "83_タグ色変更|2", _
-        "84_転記元項目、マッピング設定削除|3")
-
-    For Each T In Targets
-
-        Set WS = ThisWorkbook.Worksheets(Split(T, "|")(0))
-        StartRow = CLng(Split(T, "|")(1))
-
-        With WS.Range("A" & StartRow & ":A" & WS.Rows.Count).Validation
-            .Delete
-            .Add Type:=xlValidateList, _
-                 AlertStyle:=xlValidAlertStop, _
-                 Operator:=xlBetween, _
-                 Formula1:="=" & YEAR_NAME
-            .IgnoreBlank = True
-            .InCellDropdown = True
-            .ShowError = True
-            .ErrorTitle = "年度"
-            .ErrorMessage = "一覧にある年度を選択してください。"
-        End With
-
-        Done = Done & "・" & WS.Name & "（A" & StartRow & "～）" & vbCrLf
-
-    Next T
-
-    MsgBox "年度の入力規則を設定しました。" & vbCrLf & vbCrLf & Done, _
-           vbInformation, "年度入力規則設定"
-
-    Exit Sub
-
-ERR_HANDLER:
-
-    MsgBox "年度の入力規則の設定中にエラーが発生しました。" & vbCrLf & _
-           "エラー番号：" & Err.Number & vbCrLf & _
-           "エラー内容：" & Err.Description, _
-           vbCritical, "エラー"
-
-End Sub
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 97_YearList シートを返す（無ければ最後尾に作って非表示にする）
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function GetYearListSheet() As Worksheet
-
-    Dim WS As Worksheet
-    Dim ActiveWS As Object
-
-    On Error Resume Next
-    Set WS = ThisWorkbook.Worksheets(SHEET_YEARLIST)
-    On Error GoTo 0
-
-    If WS Is Nothing Then
-
-        Set ActiveWS = ActiveSheet      ' シート追加で表示が切り替わるので戻す
-
-        Set WS = ThisWorkbook.Worksheets.Add( _
-                    After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count))
-        WS.Name = SHEET_YEARLIST
-        WS.Visible = xlSheetHidden
-
-        If Not ActiveWS Is Nothing Then ActiveWS.Activate
-
-    End If
-
-    Set GetYearListSheet = WS
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 名前 L_Years を 97_YearList の A2 以降に向ける（無ければ作る）
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Sub SetYearName()
-
-    Dim RefersTo As String
-    Dim Nm As Name
-
-    RefersTo = "=OFFSET('" & SHEET_YEARLIST & "'!$A$2,0,0," & _
-               "MAX(COUNTA('" & SHEET_YEARLIST & "'!$A:$A)-1,1),1)"
-
-    On Error Resume Next
-    Set Nm = ThisWorkbook.Names(YEAR_NAME)
-    On Error GoTo 0
-
-    If Nm Is Nothing Then
-        ThisWorkbook.Names.Add Name:=YEAR_NAME, RefersTo:=RefersTo
-    ElseIf Nm.RefersTo <> RefersTo Then
-        Nm.RefersTo = RefersTo
-    End If
-
-End Sub
+------------------------------------------------------------------
+ 注意
+------------------------------------------------------------------
+  ・名前に =SORT(UNIQUE(…)) を直接書いて入力規則から参照する方法は、
+    うまく動かないことがあるため、セルに一度広げて「#」で参照している
+  ・97_YearList の A2 の数式を消すと、プルダウンが空になる
+  ・「データクリア」で 91_ProjectM を消すと、一覧も空になる
+    （M80 を実行し直せば戻る）
+  ・91_ProjectM のデータは 100000 行までを対象にしている
