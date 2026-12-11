@@ -4,14 +4,34 @@
 '==================================================================
 '
 '  手順1　M80（マッピング関連情報取得）を1回実行する
-'         → 91_ProjectM の F列に list_key（年度|上期下期|project_id）が入り、
-'           91_ProjectM が list_key 順に並べ替えられる
-'             例）2026|上期|PJ50000100
-'                 2026|下期|PJ50000108
-'                 2026||PJ50000200（プロジェクト名に上期・下期が無いもの）
+'         → 91_ProjectM に次の列が追加される（どれも非表示）
+'           F列 list_key ：行ごとの「年度|上期下期|project_id」
+'                           91_ProjectM はこの順に並べ替えられる
+'                             例）2026|上期|PJ50000100
+'                                 2026|下期|PJ50000108
+'                                 2026||PJ50000200（名前に上期・下期が無いもの）
+'           G列 half_key ：上期下期プルダウン用の年度（全年度分は「全」）
+'           H列 half     ：上期／下期
+'                           ※G・H列は重複なしの一覧。A～F列の行とは関係のない別の表
+'                             例）G=2025 H=上期
+'                                 G=2026 H=上期
+'                                 G=2026 H=下期
+'                                 G=全   H=上期
+'                                 G=全   H=下期
 '
-'  手順2　80シートの C列（project_id）の入力規則を変更する
-'         1. 80シートの C2 から下を選択（C2 をクリック → Ctrl＋Shift＋↓）
+'  手順2　80シートの B列（上期下期）の入力規則を変更する
+'         1. 80シートの B2 から下を選択（B2 をクリック → Ctrl＋Shift＋↓）
+'         2. 「データ」→「データの入力規則」→「設定」タブ
+'         3. 入力値の種類：リスト、元の値に次の式を入力して「OK」
+'
+'    =OFFSET('91_ProjectM'!$H$1,MATCH(IF($A2="","全",$A2&""),'91_ProjectM'!$G:$G,0)-1,0,COUNTIF('91_ProjectM'!$G:$G,IF($A2="","全",$A2&"")),1)
+'
+'         → 年度が 2025 なら 2025年度にある上期下期だけ（例：上期のみ）
+'           年度が 2026 なら 上期・下期
+'           年度が空欄なら 上期・下期
+'
+'  手順3　80シートの C列（project_id）の入力規則を変更する
+'         1. 80シートの C2 から下を選択
 '         2. 「データ」→「データの入力規則」→「設定」タブ
 '         3. 入力値の種類：リスト、元の値に次の式を入力して「OK」
 '
@@ -21,17 +41,14 @@
 '           年度のみ　　　　：list_key が「2026|」で始まるプロジェクト
 '           年度＋上期下期　：list_key が「2026|下期|」で始まるプロジェクト
 '
-'  ※B列（上期下期）・A列（年度）の入力規則は今のまま（変更不要）
-'    B列のリストを年度で絞ることは、91_ProjectM の list_key だけではできないため
-'    「上期,下期」のまま。合わない組み合わせは M80 実行時のチェックで止まる
-'  ※手順2で「元の値はエラーと判断されます」と出た場合
+'  ※A列（年度）の入力規則は今のまま（変更不要）
+'  ※手順2・3で「元の値はエラーと判断されます」と出た場合
 '    → 2行目の A列・B列に、91_ProjectM に無い組み合わせが入っている。
 '      A2・B2 を空欄にしてから設定し直す
 '  ※一覧に無い組み合わせを入力した行では、プルダウンが空になる
-'  ※91_ProjectM は事業所ごとに行があるため、同じ project_id が事業所の数だけ
-'    プルダウンに並ぶ（今の L_ProjectID と同じ）
-'  ※91_ProjectM の並びが list_key 順に変わるため、年度が空欄のときの
-'    L_ProjectID のプルダウンも年度順に並ぶ
+'  ※91_ProjectM は事業所ごとに行があるため、C列のプルダウンには同じ project_id が
+'    事業所の数だけ並ぶ（今の L_ProjectID と同じ）
+'  ※91_ProjectM の G・H列は並べ替えないこと（プルダウンが崩れる）
 '  ※一覧は M80 を実行するたびに最新になる（入力規則の設定は1回だけで良い）
 '  ※前の版で作った「98_PeriodList」シートが残っている場合は、削除して良い
 '==================================================================
@@ -51,7 +68,7 @@ Option Explicit
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
 ' DBのテーブルに無い列（貼り付け後に非表示にする列の見出し）
-Private Const HIDE_HEADERS As String = "|list_key|list_tag_name|"
+Private Const HIDE_HEADERS As String = "|list_key|list_tag_name|half_key|half|"
 
 ' 13_タグ J列（プルダウン用のタグ名）の見出し
 Private Const TAG_LIST_HEADER As String = "list_tag_name"
@@ -752,6 +769,10 @@ End Sub
 '               「下期」があれば「下期」、どちらも無ければ空
 '     例）2026|下期|PJ50000108　／　2026||PJ50000200
 '   ※list_key は HIDE_HEADERS に含まれるため、シート仕上げで列が非表示になる
+'   あわせて list_key の右（今は G・H列）に、80シートの「上期下期」プルダウン用の
+'   一覧（重複なし）を書く。A～F列の行とは関係のない別の表
+'     G列 half_key：年度（全年度分は「全」）　H列 half：上期／下期
+'     例）2025|上期　2026|上期　2026|下期　全|上期　全|下期
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 Private Sub ProjectListKey追加(WS As Worksheet)
 
@@ -771,6 +792,12 @@ Private Sub ProjectListKey追加(WS As Worksheet)
     Dim Half As String
     Dim Data As Variant
     Dim OutArr() As Variant
+    Dim Halves As Object            ' 年度|上期下期（重複なし）
+    Dim HalfKeys As Variant
+    Dim HalfArr() As Variant
+    Dim i As Long
+    Dim j As Long
+    Dim Tmp As Variant
 
     LastCol = WS.Cells(1, WS.Columns.Count).End(xlToLeft).Column
 
@@ -793,6 +820,10 @@ Private Sub ProjectListKey追加(WS As Worksheet)
     If KeyCol = 0 Then KeyCol = LastCol + 1
 
     WS.Cells(1, KeyCol).Value = "list_key"
+    WS.Cells(1, KeyCol + 1).Value = "half_key"
+    WS.Cells(1, KeyCol + 2).Value = "half"
+
+    Set Halves = CreateObject("Scripting.Dictionary")
 
     LastRow = WS.Cells(WS.Rows.Count, ColPID).End(xlUp).Row
     If LastRow < 2 Then Exit Sub
@@ -835,6 +866,14 @@ Private Sub ProjectListKey追加(WS As Worksheet)
 
         OutArr(R, 1) = YYYY & "|" & Half & "|" & Trim$(CStr(PID))
 
+        ' 上期下期の一覧（年度ごと・全年度）
+        If Half <> "" Then
+            If YYYY Like "####" Then
+                If Not Halves.Exists(YYYY & "|" & Half) Then Halves.Add YYYY & "|" & Half, True
+            End If
+            If Not Halves.Exists("全|" & Half) Then Halves.Add "全|" & Half, True
+        End If
+
 NEXT_R:
     Next R
 
@@ -862,7 +901,57 @@ NEXT_R:
         .SortFields.Clear
     End With
 
+    '--------------------------------------------------------------
+    ' 上期下期の一覧を G・H列（list_key の右）に書く
+    '   年度の昇順 → 「全」、同じ年度の中は 上期 → 下期
+    '   ※文字列で書く（80シートの入力規則では A列の年度を文字にして探す）
+    '--------------------------------------------------------------
+    If Halves.Count = 0 Then Exit Sub
+
+    HalfKeys = Halves.Keys
+
+    ' 並べ替え：「全」は 9999 として最後に。上期・下期は「上」「下」の順にする
+    For i = LBound(HalfKeys) To UBound(HalfKeys) - 1
+        For j = i + 1 To UBound(HalfKeys)
+            If HalfSortKey(HalfKeys(j)) < HalfSortKey(HalfKeys(i)) Then
+                Tmp = HalfKeys(i)
+                HalfKeys(i) = HalfKeys(j)
+                HalfKeys(j) = Tmp
+            End If
+        Next j
+    Next i
+
+    ReDim HalfArr(1 To Halves.Count, 1 To 2)
+
+    For i = 0 To UBound(HalfKeys)
+        HalfArr(i + 1, 1) = Split(HalfKeys(i), "|")(0)
+        HalfArr(i + 1, 2) = Split(HalfKeys(i), "|")(1)
+    Next i
+
+    With WS.Range(WS.Cells(2, KeyCol + 1), WS.Cells(Halves.Count + 1, KeyCol + 2))
+        .NumberFormat = "@"
+        .Value = HalfArr
+    End With
+
 End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 上期下期一覧の並べ替え用キー
+'   「2026|上期」→「2026|1」、「全|下期」→「9999|2」
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function HalfSortKey(ByVal K As String) As String
+
+    Dim Y As String
+    Dim H As String
+
+    Y = Split(K, "|")(0)
+    H = Split(K, "|")(1)
+
+    If Y = "全" Then Y = "9999"
+
+    HalfSortKey = Y & "|" & IIf(H = "上期", "1", "2")
+
+End Function
 
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
