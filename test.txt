@@ -1,104 +1,212 @@
-==================================================================
- 年度プルダウン 設定手順（VBAなし：関数＋名前の管理＋データの入力規則）
-==================================================================
+'==================================================================
+' 80_マッピング関連情報抽出：プロジェクトIDを選ぶと年度・上期下期を自動入力
+'==================================================================
+'
+'【設定手順】
+'  1. Alt＋F11 で VBE を開く
+'  2. 左の「プロジェクト」ウィンドウで「Microsoft Excel Objects」を開き、
+'     「SheetXX (80_マッピング関連情報抽出)」をダブルクリック
+'     ※標準モジュール（M80 など）ではなく、80シートのシートモジュールに貼ること
+'       （シートモジュールでないとイベントが動かない）
+'  3. 開いたコード画面に、この下の「ここから」～「ここまで」を貼り付ける
+'     ※既に Worksheet_Change がある場合は、同じ名前が2つにならないよう中身をまとめる
+'     ※コード画面の先頭に既に「Option Explicit」がある場合は、貼り付けた側の
+'       「Option Explicit」を1行消す（2つあるとエラーになる）
+'  4. 保存（.xlsm のまま）
+'  5. 動作確認
+'     ・M80（マッピング関連情報取得）を実行して 91_ProjectM を最新にする
+'     ・80シートの C列でプロジェクトID（例：PJ50000108）を選ぶ
+'       → A列に年度（例：2026）、B列に上期下期（プロジェクト名に「上期」「下期」が
+'         あれば）が自動で入る
+'     ・プロジェクトIDが入っている行の A列・B列を手で変えると、
+'       プロジェクトの年度・上期下期に戻る（メッセージが出る）
+'
+'【動き】
+'  ・C列（プロジェクトID）を入力・選択・貼り付けしたとき
+'      91_ProjectM でそのプロジェクトを探し、
+'        A列 ← years の先頭4桁（日付型なら年）
+'        B列 ← project_name に「上期」があれば「上期」、「下期」があれば「下期」、
+'               どちらも無ければ空欄
+'      91_ProjectM に見つからない場合は、A列・B列は変えずにメッセージを出す
+'  ・C列を空欄にしたとき
+'      A列・B列はそのまま（年度・上期下期だけで絞り込みたい場合に使えるように）
+'  ・プロジェクトIDが入っている行で、A列・B列を変更したとき
+'      プロジェクトの年度・上期下期に戻す（矛盾した入力をさせない）
+'  ・プロジェクトIDが空欄の行の A列・B列は、自由に入力できる（今までどおり）
+'
+'【注意】
+'  ・91_ProjectM が古い・空の場合は正しく入らないため、先に M80 を実行すること
+'  ・マクロを無効にして開いた場合は自動入力されない
+'
+'==================================================================
+' ここから（80_マッピング関連情報抽出 のシートモジュールに貼り付け）
+'==================================================================
+Option Explicit
 
-【前提】
-  ・Microsoft 365 または Excel 2021 以降（UNIQUE・SORT・FILTER 関数を使う）
-  ・確認方法：任意のセルに =UNIQUE({1;1;2}) と入力し、1 と 2 が縦に表示されればOK
-  ・VBAの「年度リスト」モジュール、M80 への「年度リスト作成」の1行追加は不要
+Private Const SHEET_PROJECT As String = "91_ProjectM"
+Private Const C91_PROJECT As String = "C"       ' project_id
+Private Const C91_NAME As String = "D"          ' project_name
+Private Const C91_YEARS As String = "E"         ' years
 
-【しくみ】
-  91_ProjectM の E列（years）
-    → 先頭4桁（YYYY）を取り出す → 重複を除く → 昇順に並べる
-    → 97_YearList シートの A2 から下に自動で広がる（スピル）
-    → 名前「L_Years」で参照
-    → 各シートの「年度」列の入力規則は =L_Years
+Private Const COL_YEAR As Long = 1              ' A 年度
+Private Const COL_HALF As Long = 2              ' B 上期下期
+Private Const COL_PROJECT As Long = 3           ' C プロジェクトID
+Private Const FIRST_ROW As Long = 2             ' 入力の開始行
 
+Private Sub Worksheet_Change(ByVal Target As Range)
 
-------------------------------------------------------------------
- 手順1　一覧を作るシートを用意する
-------------------------------------------------------------------
-  1. シートを新規作成し、シート名を「97_YearList」にする
-     ※91_ProjectM は M80 実行のたびにクリアされるため、数式は別シートに置く
-  2. A1 に「years」と入力
-  3. A2 に次の数式を入力（A2 から下に自動で広がる）
+    Dim Area As Range
+    Dim Cell As Range
+    Dim RowSet As Object            ' 対象行（重複なし）
+    Dim R As Variant
+    Dim ProjectID As String
+    Dim YYYY As String
+    Dim Half As String
+    Dim NotFound As String
+    Dim Reverted As String
 
-=IFERROR(SORT(UNIQUE(--LEFT(FILTER('91_ProjectM'!$E$2:$E$100000,'91_ProjectM'!$E$2:$E$100000<>""),4))),"")
+    ' 2行目以降の A～C列以外の変更は何もしない
+    Set Area = Intersect(Target, Me.Range(Me.Cells(FIRST_ROW, COL_YEAR), _
+                                          Me.Cells(Me.Rows.Count, COL_PROJECT)))
+    If Area Is Nothing Then Exit Sub
 
-     ・FILTER   ：空欄を除く
-     ・LEFT(…,4)：先頭4桁（YYYY）を取り出す
-     ・--       ：数値に変える
-     ・UNIQUE   ：重複を除く
-     ・SORT     ：昇順に並べる
-     ・IFERROR  ：91_ProjectM が空のときは空欄にする
+    ' 列ごと削除・大量貼り付けなどで行数が多すぎる場合は何もしない
+    If Area.Rows.Count > 1000 Then Exit Sub
 
-     ※years が日付型の場合は、LEFT の代わりに YEAR を使う
-=IFERROR(SORT(UNIQUE(YEAR(FILTER('91_ProjectM'!$E$2:$E$100000,'91_ProjectM'!$E$2:$E$100000<>"")))),"")
+    On Error GoTo ERR_HANDLER
 
-     ※A2 の下（A3 以降）には何も入力しないこと（#SPILL! エラーになる）
+    Application.EnableEvents = False    ' 自分で書き込んだときに再度動かないように
 
+    '--------------------------------------------------------------
+    ' 変更された行を集める
+    '--------------------------------------------------------------
+    Set RowSet = CreateObject("Scripting.Dictionary")
 
-------------------------------------------------------------------
- 手順2　名前の管理で「L_Years」を変更する
-------------------------------------------------------------------
-  1. 「数式」タブ →「名前の管理」
-  2. 「L_Years」を選んで「編集」
-  3. 参照範囲を次のように変更して「OK」
+    For Each Cell In Area.Cells
+        If Not RowSet.Exists(Cell.Row) Then RowSet.Add Cell.Row, Cell.Column
+    Next Cell
 
-='97_YearList'!$A$2#
+    '--------------------------------------------------------------
+    ' 行ごとに、プロジェクトIDから年度・上期下期を入れる
+    '--------------------------------------------------------------
+    For Each R In RowSet.Keys
 
-     ・最後の「#」は「A2 から広がった範囲すべて」という意味
-     ・件数が増減しても自動で追従する
-     ・「L_Years」が無い場合は「新規作成」で同じ名前・参照範囲で作る
+        ProjectID = Trim$(CStr(Me.Cells(R, COL_PROJECT).Value))
 
+        ' プロジェクトIDが空欄 → A列・B列はそのまま
+        If ProjectID = "" Then GoTo NEXT_ROW
 
-------------------------------------------------------------------
- 手順3　各シートの「年度」列にデータの入力規則を設定する
-------------------------------------------------------------------
-  対象範囲：
-    ・80_マッピング関連情報抽出           A2 から下
-    ・81_転記元項目名（想定値）登録       A2 から下
-    ・82_マッピング設定登録               A2 から下
-    ・83_タグ色変更                       A2 から下
-    ・84_転記元項目、マッピング設定削除   A3 から下
+        If Not FindProjectInfo(ProjectID, YYYY, Half) Then
+            NotFound = NotFound & "　行" & R & "：" & ProjectID & vbCrLf
+            GoTo NEXT_ROW
+        End If
 
-  1. 対象範囲を選択（例：A2 をクリック → Ctrl＋Shift＋↓）
-  2. 「データ」タブ →「データの入力規則」
-  3. 「設定」タブ
-       入力値の種類：リスト
-       元の値　　　：
+        ' A列・B列を手で変えた場合は、戻したことを知らせる
+        If Intersect(Target, Me.Range(Me.Cells(R, COL_YEAR), Me.Cells(R, COL_HALF))) Is Nothing Then
+        Else
+            If CStr(Me.Cells(R, COL_YEAR).Value) <> YYYY _
+            Or CStr(Me.Cells(R, COL_HALF).Value) <> Half Then
+                Reverted = Reverted & "　行" & R & "：" & ProjectID & _
+                           "（" & YYYY & "年度" & IIf(Half <> "", "・" & Half, "") & "）" & vbCrLf
+            End If
+        End If
 
-=L_Years
+        If YYYY <> "" Then
+            Me.Cells(R, COL_YEAR).Value = CLng(YYYY)
+        Else
+            Me.Cells(R, COL_YEAR).ClearContents
+        End If
 
-  4. 「エラー メッセージ」タブ（任意）
-       タイトル：年度
-       メッセージ：一覧にある年度を選択してください。
-  5. 「OK」
+        If Half <> "" Then
+            Me.Cells(R, COL_HALF).Value = Half
+        Else
+            Me.Cells(R, COL_HALF).ClearContents
+        End If
 
-  ※80 シートはもともと =L_Years なので、手順2だけで新しい一覧に切り替わる
+NEXT_ROW:
+    Next R
 
+    Application.EnableEvents = True
 
-------------------------------------------------------------------
- 手順4　97_YearList シートを非表示にする（任意）
-------------------------------------------------------------------
-  シート見出しを右クリック →「非表示」
-  ※M80 は 91 以降のシートを最後に自動で非表示にするので、そのままでも良い
+    If NotFound <> "" Then
+        MsgBox "次のプロジェクトIDが91_ProjectMに見つからないため、" & vbCrLf & _
+               "年度・上期下期を自動入力できませんでした。" & vbCrLf & vbCrLf & _
+               NotFound & vbCrLf & _
+               "マスタ取得（80）を実行してから、もう一度選択してください。", _
+               vbExclamation, "年度・上期下期の自動入力"
+    End If
 
+    If Reverted <> "" Then
+        MsgBox "プロジェクトIDが入力されている行は、年度・上期下期を" & vbCrLf & _
+               "プロジェクトの値に合わせます。" & vbCrLf & vbCrLf & _
+               Reverted & vbCrLf & _
+               "年度・上期下期で絞り込みたい場合は、プロジェクトIDを空欄にしてください。", _
+               vbInformation, "年度・上期下期の自動入力"
+    End If
 
-------------------------------------------------------------------
- 確認
-------------------------------------------------------------------
-  1. M80（マッピング関連情報取得）を実行して 91_ProjectM を取得
-  2. 97_YearList の A2 から下に、年度（例：2025、2026）が昇順で表示されること
-  3. 80～84 シートの年度セルでプルダウンに同じ一覧が出ること
+    Exit Sub
 
+ERR_HANDLER:
 
-------------------------------------------------------------------
- 注意
-------------------------------------------------------------------
-  ・名前に =SORT(UNIQUE(…)) を直接書いて入力規則から参照する方法は、
-    うまく動かないことがあるため、セルに一度広げて「#」で参照している
-  ・97_YearList の A2 の数式を消すと、プルダウンが空になる
-  ・「データクリア」で 91_ProjectM を消すと、一覧も空になる
-    （M80 を実行し直せば戻る）
-  ・91_ProjectM のデータは 100000 行までを対象にしている
+    Application.EnableEvents = True     ' エラーでもイベントを必ず元に戻す
+
+    MsgBox "年度・上期下期の自動入力でエラーが発生しました。" & vbCrLf & _
+           "エラー番号：" & Err.Number & vbCrLf & _
+           "エラー内容：" & Err.Description, _
+           vbExclamation, "エラー"
+
+End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 91_ProjectM からプロジェクトの年度・上期下期を取得
+'   YYYY：years の先頭4桁（日付型なら年）
+'   Half：project_name に「上期」があれば「上期」、「下期」があれば「下期」、無ければ ""
+'   見つからなければ False
+'   ※91_ProjectM は事業所ごとに行があるため、最初に見つかった行を使う
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function FindProjectInfo(ByVal ProjectID As String, _
+                                 ByRef YYYY As String, _
+                                 ByRef Half As String) As Boolean
+
+    Dim WS As Worksheet
+    Dim Found As Range
+    Dim V As Variant
+    Dim PName As String
+
+    YYYY = ""
+    Half = ""
+    FindProjectInfo = False
+
+    Set WS = ThisWorkbook.Worksheets(SHEET_PROJECT)
+
+    Set Found = WS.Columns(C91_PROJECT).Find( _
+                    What:=ProjectID, LookIn:=xlValues, LookAt:=xlWhole, MatchCase:=True)
+
+    If Found Is Nothing Then Exit Function
+    If Found.Row < 2 Then Exit Function      ' 見出し行は対象外
+
+    ' 年度
+    V = WS.Cells(Found.Row, C91_YEARS).Value
+    If Not IsError(V) And Not IsEmpty(V) Then
+        If VarType(V) = vbDate Then
+            YYYY = CStr(Year(V))
+        Else
+            YYYY = Left$(Trim$(CStr(V)), 4)
+            If Not YYYY Like "####" Then YYYY = ""
+        End If
+    End If
+
+    ' 上期下期（プロジェクト名の中の「上期」「下期」）
+    PName = CStr(WS.Cells(Found.Row, C91_NAME).Value)
+    If InStr(1, PName, "上期", vbBinaryCompare) > 0 Then
+        Half = "上期"
+    ElseIf InStr(1, PName, "下期", vbBinaryCompare) > 0 Then
+        Half = "下期"
+    End If
+
+    FindProjectInfo = True
+
+End Function
+'==================================================================
+' ここまで
+'==================================================================
