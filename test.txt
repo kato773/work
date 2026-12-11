@@ -1,133 +1,1038 @@
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' データクリア
-'   取得データ（10～13、91～95）と生成データ（81～84）をクリアする
-'   見出し行と入力欄（81～84の入力列）は残す
-'
-'   生成データ（出力列）
-'     81_転記元項目名（想定値）登録       K～R列（2行目以降）
-'     82_マッピング設定登録               M～AH列（2行目以降）
-'     83_タグ色変更                       K列（2行目以降）
-'     84_転記元項目、マッピング設定削除   M列（2行目以降）
-'
-'   ※シートが見つからない場合はエラーで止めずに読み飛ばし、
-'     最後にシート名を表示する
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Sub データクリア()
+Option Explicit
 
-    Dim Ans As VbMsgBoxResult
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 新規転記元項目登録
+'
+' 81シートの列（A列に「年度」、B列に「上期下期」を追加したため2列ずつ右へ）
+'   入力  ：A 年度 / B 上期下期 / C プロジェクトID / D テンプレート名 /
+'           E 事業所名 / F 請求会社名 / G ファイル種類 / H 転記元項目名
+'   出力  ：K project_id / L template_id / M location_id /
+'           N business_category / O invoice_company_name /
+'           P file_extension / Q input_item_id / R input_item_name
+'
+' 対象プロジェクト（1行ごと）
+'   ・プロジェクトIDあり   → そのプロジェクト（年度・上期下期も入力した場合は
+'                            91_ProjectM でその条件に合うことも確認する）
+'   ・年度・上期下期のみ   → 91_ProjectM で条件に合うプロジェクトすべて
+'                            年度　　：years が一致
+'                            上期下期：project_name に「上期」「下期」を含む
+'   ・3つとも空欄          → 91_ProjectM の全プロジェクト
+'   ※年度・上期下期とプロジェクトIDの整合性は1行ずつ確認し、合わない行を
+'     まとめて表示して終了する（プロジェクトの実際の年度・プロジェクト名も表示）
+'   ※プロジェクトIDを入力していない行は、生成前に確認メッセージを出す
+'   ※プロジェクトIDを入力していない行では、テンプレート名（・事業所名）が
+'     無いプロジェクトは読み飛ばす
+'
+' 事業所名
+'   ・指定あり → 92_LocationID から location_id に変換し、その事業所だけ作る
+'   ・空欄     → プロジェクトの全事業所分を作る
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+Private Const SHEET_81 As String = "81_転記元項目名（想定値）登録"
+
+' 81シートの入力列
+Private Const COL_YEAR As String = "A"          ' 年度
+Private Const COL_HALF As String = "B"          ' 上期下期
+Private Const COL_PROJECT As String = "C"       ' プロジェクトID
+Private Const COL_TEMPLATE As String = "D"      ' テンプレート名
+Private Const COL_LOCATION As String = "E"      ' 事業所名
+Private Const COL_BILLING As String = "F"       ' 請求会社名
+Private Const COL_FILETYPE As String = "G"      ' ファイル種類
+Private Const COL_ITEMNAME As String = "H"      ' 転記元項目名
+
+' 81シートの出力列（INSERTデータ）
+Private Const OUT_PROJECT As String = "K"
+Private Const OUT_TEMPLATE As String = "L"
+Private Const OUT_LOCATION As String = "M"
+Private Const OUT_BIZ As String = "N"           ' business_category（空で登録）
+Private Const OUT_BILLING As String = "O"
+Private Const OUT_FILETYPE As String = "P"
+Private Const OUT_ITEMID As String = "Q"
+Private Const OUT_ITEMNAME As String = "R"
+Private Const OUT_RANGE As String = "K:R"       ' 出力範囲（クリア・罫線）
+Private Const HIDE_RANGE As String = "J:R"      ' 非表示にする列
+
+' 91_ProjectM の列
+Private Const C91_PROJECT As String = "C"       ' project_id
+Private Const C91_NAME As String = "D"          ' project_name
+Private Const C91_YEARS As String = "E"         ' years
+
+Public Sub 新規転記元項目登録()
+
+    Dim WS As Worksheet
+    Dim WS_Template As Worksheet
+    Dim WS_Location As Worksheet
+    Dim WS_InputItem As Worksheet
+    Dim WS_Project As Worksheet
+
+    Dim LastRow As Long
+    Dim OutRow As Long
+    Dim RowNo As Long
+    Dim ColNo As Variant
+    Dim N As Long
+
+    Dim DB_DSN As String
+    Dim EnvName As String
+    Dim InsertAns As VbMsgBoxResult
+
+    Dim InYear As String
+    Dim InHalf As String
+    Dim ProjectID As String
+    Dim TemplateName As String
+    Dim LocationName As String
+    Dim BillingName As String
+    Dim FileType As String
+    Dim InputItemName As String
+
+    Dim Projects As Collection
+    Dim P As Variant
+    Dim RowOutCount As Long
+    Dim TargetMsg As String
+    Dim TargetAns As VbMsgBoxResult
+    Dim NgCount As Long             ' 年度・上期下期とプロジェクトIDが合わない行の数
+    Dim NgMsg As String
+    Dim ActYear As String           ' 91_ProjectM 上のプロジェクトの年度
+    Dim ActName As String           ' 91_ProjectM 上のプロジェクト名
+
+    Dim NextInputID As Long
+    Dim BaseInputID As String
+
+    Dim Conn As Object
+    Dim SQL As String
+    Dim LastOutRow As Long
+    Dim InsertCount As Long
+
+    Dim RsInput As Object
+    Dim MaxInputItemID As String
+
     Dim ErrNo As Long
     Dim ErrDesc As String
-    Dim Missing As String
 
-    Ans = MsgBox( _
-        "取得データ・生成データをクリアします。" & vbCrLf & _
-        "（各シートの見出し行と入力欄は残ります）" & vbCrLf & vbCrLf & _
-        "よろしいですか？", _
-        vbYesNo + vbQuestion + vbDefaultButton2, _
-        "データクリア")
-
-    If Ans = vbNo Then Exit Sub
+    Dim StartTime As Single
+    Dim ProcTime As Long
 
     On Error GoTo ERR_HANDLER
 
-    Application.ScreenUpdating = False
+    '==============================================================
+    ' 接続先判定
+    '   ボタン押下直後に判定する（本番の警告をすぐ出すため）
+    '==============================================================
+    Select Case Worksheets("MENU").Range("AR3").Value
+
+        Case 1
+            DB_DSN = "sihon-egdata-dev-postgresql"
+            EnvName = "開発"
+
+        Case 2
+            DB_DSN = "sihon-egdata-it-postgresql"
+            EnvName = "検証"
+
+        Case 3
+            DB_DSN = "sihon-egdata-stg-postgresql"
+            EnvName = "本番"
+
+        Case Else
+            MsgBox "接続先環境を選択してください。", _
+                    vbExclamation, _
+                    "入力エラー"
+
+            Exit Sub
+
+    End Select
 
     '==============================================================
-    ' DB取得データ（2行目以降・全列）
+    ' 本番環境の警告
+    '   本番のときだけ表示（開発・検証は表示しない）
+    '   はい → 後続処理へ／いいえ → 何もせずに終了
     '==============================================================
-    ClearArea "10_転記元項目マスタ", 2, "A", "", False, Missing
-    ClearArea "11_マッピング", 2, "A", "", False, Missing
-    ClearArea "12_転記先項目マスタ", 2, "A", "", False, Missing
-    ClearArea "13_タグ", 2, "A", "", False, Missing
-    ClearArea "91_ProjectM", 2, "A", "", False, Missing
-    ClearArea "92_LocationID", 2, "A", "", False, Missing
-    ClearArea "93_TemplateID", 2, "A", "", False, Missing
-    ClearArea "94_InputItemID", 2, "A", "", False, Missing
-    ClearArea "95_mappingID", 2, "A", "", False, Missing
+    If Not 本番接続確認(EnvName) Then Exit Sub
+
+    Set WS = Worksheets(SHEET_81)
+    Set WS_Template = Worksheets("93_TemplateID")
+    Set WS_Location = Worksheets("92_LocationID")
+    Set WS_InputItem = Worksheets("94_InputItemID")
+    Set WS_Project = Worksheets("91_ProjectM")
 
     '==============================================================
-    ' 生成データ（値・罫線）
+    ' 出力領域クリア（値・罫線）
     '==============================================================
-    ClearArea "81_転記元項目名（想定値）登録", 2, "K", "R", True, Missing
-    ClearArea "82_マッピング設定登録", 2, "M", "AH", True, Missing
-    ClearArea "83_タグ色変更", 2, "K", "K", True, Missing
-    ClearArea "84_転記元項目、マッピング設定削除", 2, "M", "M", True, Missing
+    With WS.Range(OUT_PROJECT & "2:" & OUT_ITEMNAME & WS.Rows.Count)
+        .ClearContents
+        .Borders.LineStyle = xlNone
+    End With
 
-    Application.ScreenUpdating = True
+    '==============================================================
+    ' J～R列（INSERTデータ）を非表示
+    '   処理の最初に非表示にするので、入力エラーで途中終了しても非表示になる
+    '   ※非表示の列にもデータは書き込まれる
+    '     中身を確認したいときは、I列とS列の見出しを選択して右クリック→「再表示」
+    '==============================================================
+    WS.Columns(HIDE_RANGE).Hidden = True
 
-    If Missing = "" Then
-        MsgBox "データクリアが完了しました。", vbInformation, "データクリア"
-    Else
-        MsgBox "データクリアが完了しました。" & vbCrLf & vbCrLf & _
-               "次のシートが見つからないため、クリアしていません。" & vbCrLf & _
-               Missing, vbExclamation, "データクリア"
+    '==============================================================
+    ' InputItemID取得
+    '==============================================================
+    BaseInputID = Trim(WS_InputItem.Range("A2").Value)
+
+    If BaseInputID = "" Then
+
+        MsgBox "94_InputItemIDのA2が未設定です。", vbExclamation
+        Exit Sub
+
     End If
+
+    NextInputID = CLng(Mid(BaseInputID, 3))
+
+    '==============================================================
+    ' 入力最終行（A～H列で一番下の行）
+    '==============================================================
+    LastRow = 1
+
+    For Each ColNo In Array(COL_YEAR, COL_HALF, COL_PROJECT, COL_TEMPLATE, _
+                            COL_LOCATION, COL_BILLING, COL_FILETYPE, COL_ITEMNAME)
+        N = WS.Cells(WS.Rows.Count, ColNo).End(xlUp).Row
+        If N > LastRow Then LastRow = N
+    Next ColNo
+
+    If LastRow < 2 Then
+
+        MsgBox SHEET_81 & "に入力がありません。", vbExclamation
+        Exit Sub
+
+    End If
+
+    '==============================================================
+    ' 入力チェック
+    '   テンプレート名・ファイル種類・転記元項目名は必須
+    '   ファイル種類がpdfの場合は請求会社名も必須
+    '   年度・上期下期・プロジェクトIDは省略可（対象プロジェクトの決め方は先頭の説明）
+    '   事業所名は任意（指定した場合は92_LocationIDに存在すること）
+    '==============================================================
+    For RowNo = 2 To LastRow
+
+        If IsBlankInputRow(WS, RowNo) Then GoTo NEXT_CHECK
+
+        InYear = NormYear(WS.Cells(RowNo, COL_YEAR).Value)
+        InHalf = Trim(CStr(WS.Cells(RowNo, COL_HALF).Value))
+        ProjectID = Trim(CStr(WS.Cells(RowNo, COL_PROJECT).Value))
+
+        If InHalf <> "" And InHalf <> "上期" And InHalf <> "下期" Then
+
+            MsgBox SHEET_81 & "の上期下期は「上期」または「下期」を指定してください。" & vbCrLf & _
+                   "行：" & RowNo & vbCrLf & _
+                   "上期下期：" & InHalf, vbExclamation
+            Exit Sub
+
+        End If
+
+        If Trim(WS.Cells(RowNo, COL_TEMPLATE).Value) = "" Then
+
+            MsgBox SHEET_81 & "にテンプレート名が設定されていません。" & vbCrLf & _
+                   "行：" & RowNo, vbExclamation
+            Exit Sub
+
+        End If
+
+        If Trim(WS.Cells(RowNo, COL_FILETYPE).Value) = "" Then
+
+            MsgBox SHEET_81 & "にファイル種類が設定されていません。" & vbCrLf & _
+                   "行：" & RowNo, vbExclamation
+            Exit Sub
+
+        End If
+
+        Select Case LCase(Trim(WS.Cells(RowNo, COL_FILETYPE).Value))
+            Case "pdf", "xlsx"
+            Case Else
+                MsgBox SHEET_81 & "のファイル種類は pdf または xlsx を指定してください。" & vbCrLf & _
+                       "行：" & RowNo, vbExclamation
+                Exit Sub
+        End Select
+
+        If Trim(WS.Cells(RowNo, COL_ITEMNAME).Value) = "" Then
+
+            MsgBox SHEET_81 & "に転記元項目名が設定されていません。" & vbCrLf & _
+                   "行：" & RowNo, vbExclamation
+            Exit Sub
+
+        End If
+
+        If LCase(Trim(WS.Cells(RowNo, COL_FILETYPE).Value)) = "pdf" Then
+
+            If Trim(WS.Cells(RowNo, COL_BILLING).Value) = "" Then
+
+                MsgBox SHEET_81 & "に請求会社名が設定されていません。" & vbCrLf & _
+                       "行：" & RowNo, vbExclamation
+                Exit Sub
+
+            End If
+
+        End If
+
+        '----------------------------------------------------------
+        ' プロジェクトIDを入力した行
+        '----------------------------------------------------------
+        If ProjectID <> "" Then
+
+            ' 年度・上期下期も入力した場合は、条件に合うプロジェクトか確認
+            '   合わない行は記録して次の行へ（最後にまとめて表示）
+            If InYear <> "" Or InHalf <> "" Then
+
+                If FindProjects(WS_Project, InYear, InHalf, ProjectID).Count = 0 Then
+
+                    NgCount = NgCount + 1
+
+                    If GetProjectInfo(WS_Project, ProjectID, ActYear, ActName) Then
+                        NgMsg = NgMsg & "　行" & RowNo & "：" & ProjectID & " は " & _
+                                ActYear & "年度（" & ActName & "）です。" & _
+                                "入力：" & InputLabel(InYear, InHalf) & vbCrLf
+                    Else
+                        NgMsg = NgMsg & "　行" & RowNo & "：" & ProjectID & _
+                                " は91_ProjectMにありません。" & vbCrLf
+                    End If
+
+                    GoTo NEXT_CHECK
+
+                End If
+
+            End If
+
+            ' 事業所名は92_LocationIDに存在すること
+            If Trim(WS.Cells(RowNo, COL_LOCATION).Value) <> "" Then
+
+                If GetLocationID(WS_Location, ProjectID, _
+                                 Trim(WS.Cells(RowNo, COL_LOCATION).Value)) = "" Then
+
+                    MsgBox SHEET_81 & "の事業所名が92_LocationIDに見つかりません。" & vbCrLf & _
+                           "行：" & RowNo & vbCrLf & _
+                           "ProjectID：" & ProjectID & vbCrLf & _
+                           "事業所名：" & Trim(WS.Cells(RowNo, COL_LOCATION).Value), vbExclamation
+                    Exit Sub
+
+                End If
+
+            End If
+
+        '----------------------------------------------------------
+        ' プロジェクトIDを入力していない行 → 確認メッセージ用に記録
+        '----------------------------------------------------------
+        Else
+
+            Set Projects = FindProjects(WS_Project, InYear, InHalf, "")
+
+            If Projects.Count = 0 Then
+
+                ' 記録して次の行へ（最後にまとめて表示）
+                NgCount = NgCount + 1
+                NgMsg = NgMsg & "　行" & RowNo & "：" & InputLabel(InYear, InHalf) & _
+                        " のプロジェクトはありません。" & vbCrLf
+
+                GoTo NEXT_CHECK
+
+            End If
+
+            TargetMsg = TargetMsg & _
+                "　行" & RowNo & "：" & CondLabel(InYear, InHalf) & _
+                "（" & Projects.Count & "件）" & vbCrLf
+
+        End If
+
+NEXT_CHECK:
+    Next RowNo
+
+    '==============================================================
+    ' 年度・上期下期とプロジェクトIDが合わない行があれば、まとめて表示して終了
+    '==============================================================
+    If NgCount > 0 Then
+
+        MsgBox "年度・上期下期とプロジェクトIDが合っていない行があります（" & NgCount & "件）。" & vbCrLf & vbCrLf & _
+               NgMsg & vbCrLf & _
+               SHEET_81 & "の入力を見直してください。" & vbCrLf & _
+               "（91_ProjectMが古い場合は、マスタ取得（80）をやり直してください）", _
+               vbExclamation, "入力エラー"
+        Exit Sub
+
+    End If
+
+    '==============================================================
+    ' プロジェクトIDを入力していない行がある場合の確認
+    '   3つとも空欄 → 全プロジェクト
+    '   年度のみ     → XXXX年度のプロジェクト
+    '   上期下期のみ → 上期（下期）のプロジェクト
+    '==============================================================
+    If TargetMsg <> "" Then
+
+        TargetAns = MsgBox( _
+            "プロジェクトIDが入力されていない行があります。" & vbCrLf & _
+            "次のプロジェクトを対象にしてINSERTデータを生成します。" & vbCrLf & vbCrLf & _
+            "※テンプレート名（事業所名）が無いプロジェクトは読み飛ばします。" & vbCrLf & vbCrLf & _
+            "宜しいですか？", _
+            vbYesNo + vbQuestion + vbDefaultButton2, _
+            "対象プロジェクトの確認")
+
+        If TargetAns <> vbYes Then Exit Sub
+
+    End If
+
+    '==============================================================
+    ' データ生成
+    '==============================================================
+    OutRow = 2
+
+    For RowNo = 2 To LastRow
+
+        If IsBlankInputRow(WS, RowNo) Then GoTo NEXT_GEN
+
+        InYear = NormYear(WS.Cells(RowNo, COL_YEAR).Value)
+        InHalf = Trim(CStr(WS.Cells(RowNo, COL_HALF).Value))
+        ProjectID = Trim(CStr(WS.Cells(RowNo, COL_PROJECT).Value))
+        TemplateName = Trim(WS.Cells(RowNo, COL_TEMPLATE).Value)
+        LocationName = Trim(WS.Cells(RowNo, COL_LOCATION).Value)
+        BillingName = Trim(WS.Cells(RowNo, COL_BILLING).Value)
+        FileType = Trim(WS.Cells(RowNo, COL_FILETYPE).Value)
+        InputItemName = Trim(WS.Cells(RowNo, COL_ITEMNAME).Value)
+
+        If ProjectID <> "" Then
+
+            '------------------------------------------------------
+            ' プロジェクトID指定（今までと同じ。見つからなければエラー）
+            '------------------------------------------------------
+            Call GenerateProjectData( _
+                WS, WS_Template, WS_Location, _
+                ProjectID, TemplateName, LocationName, BillingName, _
+                FileType, InputItemName, OutRow, NextInputID, False)
+
+        Else
+
+            '------------------------------------------------------
+            ' 年度・上期下期（または全プロジェクト）
+            '   テンプレート名・事業所名が無いプロジェクトは読み飛ばす
+            '------------------------------------------------------
+            Set Projects = FindProjects(WS_Project, InYear, InHalf, "")
+
+            RowOutCount = OutRow
+
+            For Each P In Projects
+
+                Call GenerateProjectData( _
+                    WS, WS_Template, WS_Location, _
+                    CStr(P), TemplateName, LocationName, BillingName, _
+                    FileType, InputItemName, OutRow, NextInputID, True)
+
+            Next P
+
+            If OutRow = RowOutCount Then
+
+                MsgBox "対象プロジェクトの中に、テンプレート名（事業所名）が一致するものがありません。" & vbCrLf & _
+                       "行：" & RowNo & vbCrLf & _
+                       "条件：" & CondLabel(InYear, InHalf) & vbCrLf & _
+                       "テンプレート名：" & TemplateName & _
+                       IIf(LocationName <> "", vbCrLf & "事業所名：" & LocationName, ""), _
+                       vbExclamation
+                Exit Sub
+
+            End If
+
+        End If
+
+NEXT_GEN:
+    Next RowNo
+
+    '==============================================================
+    ' 生成データに罫線（K～R列）
+    '==============================================================
+    If OutRow > 2 Then
+
+        With WS.Range(OUT_PROJECT & "2:" & OUT_ITEMNAME & OutRow - 1).Borders
+            .LineStyle = xlContinuous
+            .Weight = xlThin
+            .Color = RGB(0, 0, 0)
+        End With
+
+    End If
+
+    InsertAns = MsgBox( _
+        "登録データ生成が完了しました。" & vbCrLf & _
+        "生成件数：" & OutRow - 2 & "件" & vbCrLf & vbCrLf & _
+        "接続先：" & EnvName & "環境" & vbCrLf & _
+        "このままDBへ登録しますか？", _
+        vbYesNo + vbQuestion, _
+        "転記元項目登録")
+
+    If InsertAns = vbNo Then
+        Exit Sub
+    End If
+
+    '==============================================================
+    ' 前回の結果をクリア（MENU）
+    '==============================================================
+    With Worksheets("MENU")
+        .Range("P12").Value = ""
+        .Range("S12").Value = ""
+        .Range("V12").Value = ""
+    End With
+
+    StartTime = Timer
+
+    '==============================================================
+    ' DB接続
+    '==============================================================
+    Set Conn = CreateObject("ADODB.Connection")
+
+    Conn.Open "DSN=" & DB_DSN & ";"
+
+    '==============================================================
+    ' DB登録（トランザクション）
+    '   全件成功したらコミット、1件でも失敗したら全件ロールバック
+    '==============================================================
+    On Error GoTo INSERT_ERR
+
+    Conn.BeginTrans
+
+    LastOutRow = WS.Cells(WS.Rows.Count, OUT_PROJECT).End(xlUp).Row
+
+    For RowNo = 2 To LastOutRow
+
+        SQL = ""
+
+        SQL = SQL & "insert into sihon_egdata_pg_table_sourcefield ("
+        SQL = SQL & "project_id,"
+        SQL = SQL & "template_id,"
+        SQL = SQL & "location_id,"
+        SQL = SQL & "business_category,"
+        SQL = SQL & "invoice_company_name,"
+        SQL = SQL & "file_extension,"
+        SQL = SQL & "input_item_id,"
+        SQL = SQL & "input_item_name"
+
+        SQL = SQL & ") values ("
+        SQL = SQL & "'" & Replace(WS.Cells(RowNo, OUT_PROJECT).Value, "'", "''") & "',"
+        SQL = SQL & "'" & Replace(WS.Cells(RowNo, OUT_TEMPLATE).Value, "'", "''") & "',"
+        SQL = SQL & "'" & Replace(WS.Cells(RowNo, OUT_LOCATION).Value, "'", "''") & "',"
+        SQL = SQL & "'',"
+        SQL = SQL & "'" & Replace(WS.Cells(RowNo, OUT_BILLING).Value, "'", "''") & "',"
+        SQL = SQL & "'" & Replace(WS.Cells(RowNo, OUT_FILETYPE).Value, "'", "''") & "',"
+        SQL = SQL & "'" & Replace(WS.Cells(RowNo, OUT_ITEMID).Value, "'", "''") & "',"
+        SQL = SQL & "'" & Replace(WS.Cells(RowNo, OUT_ITEMNAME).Value, "'", "''") & "'"
+
+        SQL = SQL & ")"
+
+        Conn.Execute SQL
+
+        InsertCount = InsertCount + 1
+
+    Next RowNo
+
+    '==============================================================
+    ' 94_InputItemID
+    ' DB登録後の最大InputItemIDを取得
+    '==============================================================
+    Set RsInput = Conn.Execute( _
+        "SELECT MAX(input_item_id) AS max_input_item_id " & _
+        "FROM sihon_egdata_pg_table_sourcefield " & _
+        "WHERE input_item_id LIKE 'IN00%'")
+
+    If IsNull(RsInput.Fields("max_input_item_id").Value) Then
+
+        MaxInputItemID = "IN0000000000"
+
+    ElseIf Trim(RsInput.Fields("max_input_item_id").Value & "") = "" Then
+
+        MaxInputItemID = "IN0000000000"
+
+    Else
+
+        MaxInputItemID = RsInput.Fields("max_input_item_id").Value
+
+    End If
+
+    RsInput.Close
+    Set RsInput = Nothing
+
+    '==============================================================
+    ' 全件成功した場合コミット
+    '==============================================================
+    Conn.CommitTrans
+
+    On Error GoTo ERR_HANDLER
+
+    '==============================================================
+    ' 94_InputItemID シート更新
+    '   コミットが成功してから書き込む（失敗時に値だけ進まないように）
+    '==============================================================
+    With Worksheets("94_InputItemID")
+
+        .Range("A1").Value = "max_input_item_id"
+        .Range("A2").Value = MaxInputItemID
+
+    End With
+
+    Conn.Close
+    Set Conn = Nothing
+
+    ProcTime = CLng(Timer - StartTime)
+
+    '==============================================================
+    ' 結果をMENUに転記
+    '==============================================================
+    With Worksheets("MENU")
+        .Range("P12").Value = EnvName
+        .Range("S12").NumberFormat = "0""秒"""
+        .Range("S12").Value = ProcTime
+        .Range("V12").NumberFormat = "0""件"""
+        .Range("V12").Value = InsertCount
+    End With
+
+    MsgBox _
+        "転記元項目登録が完了しました。" & vbCrLf & _
+        "登録件数：" & InsertCount & "件", _
+        vbInformation, _
+        "完了"
+
+    Exit Sub
+
+INSERT_ERR:
+
+    ' On Error Resume Next でErrが消えるため、先に退避する
+    ErrNo = Err.Number
+    ErrDesc = Err.Description
+
+    On Error Resume Next
+
+    If Not Conn Is Nothing Then
+        Conn.RollbackTrans
+        Conn.Close
+    End If
+
+    Set Conn = Nothing
+
+    MsgBox _
+        "DB登録中にエラーが発生しました。" & vbCrLf & _
+        "登録内容はロールバックされました。" & vbCrLf & vbCrLf & _
+        "エラー番号：" & ErrNo & vbCrLf & _
+        "エラー内容：" & ErrDesc, _
+        vbCritical
 
     Exit Sub
 
 ERR_HANDLER:
 
-    ' 先に退避（後続の処理でErrが消えないように）
     ErrNo = Err.Number
     ErrDesc = Err.Description
 
-    Application.ScreenUpdating = True
+    On Error Resume Next
+
+    If Not Conn Is Nothing Then
+        If Conn.State <> 0 Then Conn.Close
+    End If
+
+    Set Conn = Nothing
 
     MsgBox _
-        "データクリア中にエラーが発生しました。" & vbCrLf & _
+        "処理中にエラーが発生しました。" & vbCrLf & _
         "エラー番号：" & ErrNo & vbCrLf & _
         "エラー内容：" & ErrDesc, _
         vbCritical, _
         "エラー"
 
+    Exit Sub
+
 End Sub
 
+
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 指定シートの StartRow 行目以降、StartCol～EndCol 列をクリア
-'   EndCol が空欄なら右端の列まで
-'   絞り込み中のフィルターは全件表示に戻してからクリアする
-'   （フィルターの矢印はそのまま残す）
-'   ClearBorders：罫線も消す
-'   シートが無い場合は Missing にシート名を追加して何もしない
+' 入力行（A～H列）がすべて空欄か
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Sub ClearArea( _
-    ByVal SheetName As String, _
-    ByVal StartRow As Long, _
-    ByVal StartCol As String, _
-    ByVal EndCol As String, _
-    ByVal ClearBorders As Boolean, _
-    ByRef Missing As String)
+Private Function IsBlankInputRow(ByVal WS As Worksheet, ByVal RowNo As Long) As Boolean
 
-    Dim WS As Worksheet
-    Dim Target As Range
-    Dim LastCol As Long
+    IsBlankInputRow = (Trim(WS.Cells(RowNo, COL_YEAR).Value & WS.Cells(RowNo, COL_HALF).Value & _
+                            WS.Cells(RowNo, COL_PROJECT).Value & WS.Cells(RowNo, COL_TEMPLATE).Value & _
+                            WS.Cells(RowNo, COL_LOCATION).Value & WS.Cells(RowNo, COL_BILLING).Value & _
+                            WS.Cells(RowNo, COL_FILETYPE).Value & WS.Cells(RowNo, COL_ITEMNAME).Value) = "")
 
-    On Error Resume Next
-    Set WS = ThisWorkbook.Worksheets(SheetName)
-    On Error GoTo 0
+End Function
 
-    If WS Is Nothing Then
-        Missing = Missing & "・" & SheetName & vbCrLf
-        Exit Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 年度の入力値をそろえる（「2026年度」→「2026」）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function NormYear(ByVal V As Variant) As String
+
+    Dim S As String
+
+    S = Trim(CStr(V))
+
+    If Right$(S, 2) = "年度" Then S = Trim(Left$(S, Len(S) - 2))
+
+    NormYear = S
+
+End Function
+
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 条件の表示名（確認メッセージ用）
+'   例）2026年度・下期のプロジェクト／全プロジェクト
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function CondLabel(ByVal InYear As String, ByVal InHalf As String) As String
+
+    Dim S As String
+
+    If InYear <> "" Then S = InYear & "年度"
+
+    If InHalf <> "" Then
+        If S <> "" Then S = S & "・"
+        S = S & InHalf
     End If
 
-    ' 絞り込み解除（隠れている行も確実にクリアするため）
-    If WS.AutoFilterMode Then
-        If WS.FilterMode Then WS.ShowAllData
-    End If
-
-    If EndCol = "" Then
-        LastCol = WS.Columns.Count
+    If S = "" Then
+        CondLabel = "全プロジェクト"
     Else
-        LastCol = WS.Columns(EndCol).Column
+        CondLabel = S & "のプロジェクト"
     End If
 
-    Set Target = WS.Range(WS.Cells(StartRow, StartCol), WS.Cells(WS.Rows.Count, LastCol))
+End Function
 
-    Target.ClearContents
 
-    If ClearBorders Then
-        Target.Borders.LineStyle = xlNone
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 入力した年度・上期下期の表示名（エラーメッセージ用）
+'   例）2025年度・下期／2025年度／下期
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function InputLabel(ByVal InYear As String, ByVal InHalf As String) As String
+
+    Dim S As String
+
+    If InYear <> "" Then S = InYear & "年度"
+
+    If InHalf <> "" Then
+        If S <> "" Then S = S & "・"
+        S = S & InHalf
+    End If
+
+    InputLabel = S
+
+End Function
+
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 91_ProjectM からプロジェクトの年度・プロジェクト名を取得（エラーメッセージ用）
+'   ActYear：years（「年度」は外す）　ActName：project_name
+'   見つからなければ False
+'   ※事業所ごとに行があるため、最初に見つかった行を使う
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function GetProjectInfo( _
+    ByVal WS_Project As Worksheet, _
+    ByVal InProject As String, _
+    ByRef ActYear As String, _
+    ByRef ActName As String) As Boolean
+
+    Dim R As Long
+    Dim LastRow As Long
+
+    ActYear = ""
+    ActName = ""
+    GetProjectInfo = False
+
+    LastRow = WS_Project.Cells(WS_Project.Rows.Count, C91_PROJECT).End(xlUp).Row
+
+    For R = 2 To LastRow
+
+        If Trim(CStr(WS_Project.Cells(R, C91_PROJECT).Value)) = InProject Then
+
+            ActYear = NormYear(WS_Project.Cells(R, C91_YEARS).Value)
+            ActName = Trim(CStr(WS_Project.Cells(R, C91_NAME).Value))
+            GetProjectInfo = True
+            Exit Function
+
+        End If
+
+    Next R
+
+End Function
+
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 91_ProjectM から条件に合う project_id を集める（重複なし）
+'   InYear     ：years が一致（空欄なら条件にしない）
+'   InHalf     ：project_name に「上期」「下期」を含む（空欄なら条件にしない）
+'   InProject  ：project_id が一致（空欄なら条件にしない）
+'   ※91_ProjectM は事業所ごとに行があるため、同じ project_id は1件にまとめる
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function FindProjects( _
+    ByVal WS_Project As Worksheet, _
+    ByVal InYear As String, _
+    ByVal InHalf As String, _
+    ByVal InProject As String) As Collection
+
+    Dim Result As New Collection
+    Dim Seen As Object
+    Dim R As Long
+    Dim LastRow As Long
+    Dim PID As String
+
+    Set Seen = CreateObject("Scripting.Dictionary")
+
+    LastRow = WS_Project.Cells(WS_Project.Rows.Count, C91_PROJECT).End(xlUp).Row
+
+    For R = 2 To LastRow
+
+        PID = Trim(CStr(WS_Project.Cells(R, C91_PROJECT).Value))
+
+        If PID = "" Then GoTo NEXT_R
+        If Seen.Exists(PID) Then GoTo NEXT_R
+
+        If InProject <> "" Then
+            If PID <> InProject Then GoTo NEXT_R
+        End If
+
+        If InYear <> "" Then
+            If NormYear(WS_Project.Cells(R, C91_YEARS).Value) <> InYear Then GoTo NEXT_R
+        End If
+
+        If InHalf <> "" Then
+            If InStr(1, CStr(WS_Project.Cells(R, C91_NAME).Value), InHalf, vbBinaryCompare) = 0 Then GoTo NEXT_R
+        End If
+
+        Seen.Add PID, True
+        Result.Add PID
+
+NEXT_R:
+    Next R
+
+    Set FindProjects = Result
+
+End Function
+
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 事業所名 → location_id 変換
+'   92_LocationID：A プロジェクトID / B location_id / C 事業所名
+'   見つからなければ "" を返す
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function GetLocationID( _
+    ByVal WS_Location As Worksheet, _
+    ByVal ProjectID As String, _
+    ByVal LocationName As String) As String
+
+    Dim R As Long
+    Dim LastRow As Long
+
+    GetLocationID = ""
+
+    LastRow = WS_Location.Cells(WS_Location.Rows.Count, "A").End(xlUp).Row
+
+    For R = 2 To LastRow
+
+        If Trim(WS_Location.Cells(R, "A").Value) = ProjectID _
+        And Trim(WS_Location.Cells(R, "C").Value) = LocationName Then
+
+            GetLocationID = Trim(WS_Location.Cells(R, "B").Value)
+            Exit Function
+
+        End If
+
+    Next R
+
+End Function
+
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' テンプレート名 → template_id 変換
+'   93_TemplateID：A プロジェクトID / B template_id / C テンプレート名
+'   見つからなければ "" を返す
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function GetTemplateID( _
+    ByVal WS_Template As Worksheet, _
+    ByVal ProjectID As String, _
+    ByVal TemplateName As String) As String
+
+    Dim R As Long
+    Dim LastRow As Long
+
+    GetTemplateID = ""
+
+    LastRow = WS_Template.Cells(WS_Template.Rows.Count, "A").End(xlUp).Row
+
+    For R = 2 To LastRow
+
+        If Trim(WS_Template.Cells(R, "A").Value) = ProjectID _
+        And Trim(WS_Template.Cells(R, "C").Value) = TemplateName Then
+
+            GetTemplateID = WS_Template.Cells(R, "B").Value
+            Exit Function
+
+        End If
+
+    Next R
+
+End Function
+
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 1行分のINSERTデータを出力（K～R列）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub WriteOutRow( _
+    ByVal WS As Worksheet, _
+    ByVal ProjectID As String, _
+    ByVal TemplateID As String, _
+    ByVal LocationID As String, _
+    ByVal BillingName As String, _
+    ByVal FileType As String, _
+    ByVal InputItemName As String, _
+    ByRef OutRow As Long, _
+    ByRef NextInputID As Long)
+
+    WS.Cells(OutRow, OUT_PROJECT).Value = ProjectID
+    WS.Cells(OutRow, OUT_TEMPLATE).Value = TemplateID
+    WS.Cells(OutRow, OUT_LOCATION).Value = LocationID
+    WS.Cells(OutRow, OUT_BILLING).Value = BillingName
+    WS.Cells(OutRow, OUT_FILETYPE).Value = FileType
+
+    NextInputID = NextInputID + 1
+
+    WS.Cells(OutRow, OUT_ITEMID).Value = _
+        "IN" & Format(NextInputID, "0000000000")
+
+    WS.Cells(OutRow, OUT_ITEMNAME).Value = InputItemName
+
+    OutRow = OutRow + 1
+
+End Sub
+
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' プロジェクト単位データ生成
+'   事業所名の指定あり → その事業所の1行だけ
+'   事業所名が空欄     → プロジェクトの全事業所分
+'   SkipIfMissing：
+'     False（プロジェクトID指定）       → テンプレート・事業所が無ければエラー
+'     True （年度・上期下期で絞った行） → 無ければそのプロジェクトは読み飛ばす
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub GenerateProjectData( _
+    ByVal WS As Worksheet, _
+    ByVal WS_Template As Worksheet, _
+    ByVal WS_Location As Worksheet, _
+    ByVal ProjectID As String, _
+    ByVal TemplateName As String, _
+    ByVal LocationName As String, _
+    ByVal BillingName As String, _
+    ByVal FileType As String, _
+    ByVal InputItemName As String, _
+    ByRef OutRow As Long, _
+    ByRef NextInputID As Long, _
+    ByVal SkipIfMissing As Boolean)
+
+    Dim TemplateID As String
+    Dim LocationID As String
+    Dim R As Long
+    Dim LastRow As Long
+    Dim LocationFound As Boolean
+
+    '==========================================================
+    ' TemplateID取得
+    '==========================================================
+    TemplateID = GetTemplateID(WS_Template, ProjectID, TemplateName)
+
+    If TemplateID = "" Then
+
+        If SkipIfMissing Then Exit Sub
+
+        MsgBox _
+            "テンプレートIDが取得できません。" & vbCrLf & _
+            "ProjectID：" & ProjectID & vbCrLf & _
+            "TemplateName：" & TemplateName, _
+            vbExclamation
+
+        Err.Raise vbObjectError + 1000
+
+    End If
+
+    '==========================================================
+    ' 事業所名の指定あり → 指定の事業所だけ作成
+    '==========================================================
+    If LocationName <> "" Then
+
+        LocationID = GetLocationID(WS_Location, ProjectID, LocationName)
+
+        If LocationID = "" Then
+
+            If SkipIfMissing Then Exit Sub
+
+            MsgBox _
+                "事業所IDが取得できません。" & vbCrLf & _
+                "ProjectID：" & ProjectID & vbCrLf & _
+                "事業所名：" & LocationName, _
+                vbExclamation
+
+            Err.Raise vbObjectError + 1002
+
+        End If
+
+        Call WriteOutRow(WS, ProjectID, TemplateID, LocationID, _
+                         BillingName, FileType, InputItemName, _
+                         OutRow, NextInputID)
+
+        Exit Sub
+
+    End If
+
+    '==========================================================
+    ' 事業所名が空欄 → プロジェクトの全事業所分を作成
+    '==========================================================
+    LastRow = WS_Location.Cells(WS_Location.Rows.Count, "A").End(xlUp).Row
+
+    LocationFound = False
+
+    For R = 2 To LastRow
+
+        If Trim(WS_Location.Cells(R, "A").Value) = ProjectID Then
+
+            LocationFound = True
+
+            LocationID = WS_Location.Cells(R, "B").Value
+
+            Call WriteOutRow(WS, ProjectID, TemplateID, LocationID, _
+                             BillingName, FileType, InputItemName, _
+                             OutRow, NextInputID)
+
+        End If
+
+    Next R
+
+    If Not LocationFound Then
+
+        If SkipIfMissing Then Exit Sub
+
+        MsgBox _
+            "事業所IDが取得できません。" & vbCrLf & _
+            "ProjectID：" & ProjectID, _
+            vbExclamation
+
+        Err.Raise vbObjectError + 1001
+
     End If
 
 End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 本番環境の接続確認（このモジュール専用：Private）
+'   本番のときだけ警告を出す（開発・検証は何も出さずに True）
+'   「はい」なら True、「いいえ」なら False
+'   ボタンの初期選択は「いいえ」（Enter の押し続けで実行されないように）
+'   ※各モジュールに Private で持たせるので、他のモジュールに同じ名前が
+'     あっても名前の重複エラーにならない
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 本番接続確認(ByVal EnvName As String) As Boolean
+
+    If EnvName <> "本番" Then
+        本番接続確認 = True
+        Exit Function
+    End If
+
+    本番接続確認 = (MsgBox( _
+        "本番環境DBに接続しますが宜しいですか？" & vbCrLf & vbCrLf & _
+        "実行した更新・削除処理は即座に本番データへ反映され、元に戻すことはできません。" & vbCrLf & _
+        "操作内容を十分に確認したうえで実行してください。", _
+        vbYesNo + vbExclamation + vbDefaultButton2, _
+        "本番環境への接続") = vbYes)
+
+End Function
