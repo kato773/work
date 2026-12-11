@@ -4,41 +4,36 @@
 '==================================================================
 '
 '  手順1　M80（マッピング関連情報取得）を1回実行する
-'         → 非表示シート「98_PeriodList」が自動で作られ、一覧が入る
-'           A列 period_key / B列 period_value
-'             H|2026      → 2026年度にある上期下期
-'             H|全        → 全年度の上期下期（年度が空欄のとき）
-'             P|2026|     → 2026年度の project_id（上期下期が空欄のとき）
-'             P|2026|下期 → 2026年度・下期の project_id
-'             P||下期     → 下期の project_id（年度が空欄のとき）
+'         → 91_ProjectM の F列に list_key（年度|上期下期|project_id）が入り、
+'           91_ProjectM が list_key 順に並べ替えられる
+'             例）2026|上期|PJ50000100
+'                 2026|下期|PJ50000108
+'                 2026||PJ50000200（プロジェクト名に上期・下期が無いもの）
 '
-'  手順2　80シートの B列（上期下期）の入力規則を変更する
-'         1. 80シートの B2 から下を選択（B2 をクリック → Ctrl＋Shift＋↓）
+'  手順2　80シートの C列（project_id）の入力規則を変更する
+'         1. 80シートの C2 から下を選択（C2 をクリック → Ctrl＋Shift＋↓）
 '         2. 「データ」→「データの入力規則」→「設定」タブ
 '         3. 入力値の種類：リスト、元の値に次の式を入力して「OK」
 '
-'    =OFFSET('98_PeriodList'!$B$1,MATCH("H|"&IF($A2="","全",$A2),'98_PeriodList'!$A:$A,0)-1,0,COUNTIF('98_PeriodList'!$A:$A,"H|"&IF($A2="","全",$A2)),1)
+'    =IF($A2="",L_ProjectID,OFFSET('91_ProjectM'!$C$1,MATCH($A2&"|"&IF($B2="","*",$B2&"|*"),'91_ProjectM'!$F:$F,0)-1,0,COUNTIF('91_ProjectM'!$F:$F,$A2&"|"&IF($B2="","*",$B2&"|*")),1))
 '
-'         → 年度が 2025 なら 2025年度にある上期下期だけ、空欄なら上期・下期
+'         → 年度が空欄　　　：全プロジェクト（今までどおり L_ProjectID）
+'           年度のみ　　　　：list_key が「2026|」で始まるプロジェクト
+'           年度＋上期下期　：list_key が「2026|下期|」で始まるプロジェクト
 '
-'  手順3　80シートの C列（project_id）の入力規則を変更する
-'         1. 80シートの C2 から下を選択
-'         2. 「データ」→「データの入力規則」→「設定」タブ
-'         3. 入力値の種類：リスト、元の値に次の式を入力して「OK」
-'
-'    =IF(AND($A2="",$B2=""),L_ProjectID,OFFSET('98_PeriodList'!$B$1,MATCH("P|"&$A2&"|"&$B2,'98_PeriodList'!$A:$A,0)-1,0,COUNTIF('98_PeriodList'!$A:$A,"P|"&$A2&"|"&$B2),1))
-'
-'         → 年度・上期下期とも空欄：全プロジェクト（今までどおり L_ProjectID）
-'           年度のみ　　　　　　　：その年度のプロジェクト
-'           年度＋上期下期　　　　：その年度・上期下期のプロジェクト
-'           上期下期のみ　　　　　：その上期下期のプロジェクト
-'
-'  ※手順2・3で「元の値はエラーと判断されます」と出た場合
-'    → 選択した先頭行（2行目）の A列・B列に、一覧に無い組み合わせが入っている。
+'  ※B列（上期下期）・A列（年度）の入力規則は今のまま（変更不要）
+'    B列のリストを年度で絞ることは、91_ProjectM の list_key だけではできないため
+'    「上期,下期」のまま。合わない組み合わせは M80 実行時のチェックで止まる
+'  ※手順2で「元の値はエラーと判断されます」と出た場合
+'    → 2行目の A列・B列に、91_ProjectM に無い組み合わせが入っている。
 '      A2・B2 を空欄にしてから設定し直す
 '  ※一覧に無い組み合わせを入力した行では、プルダウンが空になる
-'  ※A列（年度）の入力規則はそのまま（変更不要）
+'  ※91_ProjectM は事業所ごとに行があるため、同じ project_id が事業所の数だけ
+'    プルダウンに並ぶ（今の L_ProjectID と同じ）
+'  ※91_ProjectM の並びが list_key 順に変わるため、年度が空欄のときの
+'    L_ProjectID のプルダウンも年度順に並ぶ
 '  ※一覧は M80 を実行するたびに最新になる（入力規則の設定は1回だけで良い）
+'  ※前の版で作った「98_PeriodList」シートが残っている場合は、削除して良い
 '==================================================================
 
 Option Explicit
@@ -447,53 +442,11 @@ NEXT_PROJECT_ROW:
         "order by project_id, years", _
         "91_ProjectM"
 
-    ' list_key（年度|上期下期|project_id）を最後の列の右に追加
+    ' list_key（年度|上期下期|project_id）を最後の列の右に追加し、
+    ' list_key 順に並べ替える（80シートのプルダウンで使うため）
     ProjectListKey追加 Worksheets("91_ProjectM")
 
     シート仕上げ Worksheets("91_ProjectM")
-
-    '==============================================================
-    ' 98_PeriodList（80シートの「上期下期」「project_id」プルダウン用）
-    '   period_key ごとに period_value を並べる
-    '     H|2026     → 2026年度にある上期下期（上期・下期）
-    '     H|全       → 全年度の上期下期（年度が空欄のとき用）
-    '     P|2026|    → 2026年度の project_id（上期下期が空欄のとき用）
-    '     P|2026|下期 → 2026年度・下期の project_id
-    '     P||下期    → 全年度の下期の project_id（年度が空欄のとき用）
-    '   年度　　：years の先頭4桁
-    '   上期下期：project_name に「上期」「下期」を含むもの
-    '   ※同じ key の行が続くように key → value の順で並べる
-    '     （入力規則の OFFSET＋MATCH＋COUNTIF で範囲を切り出すため）
-    '==============================================================
-    シート用意 "98_PeriodList"
-
-    出力SQL結果 Conn, _
-        "with p as (" & _
-            "select distinct project_id, " & _
-            "left(cast(years as varchar), 4) as y, " & _
-            "case when project_name like '%上期%' then '上期' " & _
-                 "when project_name like '%下期%' then '下期' " & _
-                 "else '' end as h " & _
-            "from sihon_egdata_pg_table_project " & _
-            "where years is not null and project_id is not null" & _
-        ") " & _
-        "select period_key, period_value from (" & _
-            "select 'H|' || y as period_key, h as period_value from p where h <> '' " & _
-            "union " & _
-            "select 'H|全', h from p where h <> '' " & _
-            "union " & _
-            "select 'P|' || y || '|', project_id from p " & _
-            "union " & _
-            "select 'P|' || y || '|' || h, project_id from p where h <> '' " & _
-            "union " & _
-            "select 'P||' || h, project_id from p where h <> ''" & _
-        ") t " & _
-        "order by period_key, " & _
-            "case period_value when '上期' then 0 when '下期' then 1 else 2 end, " & _
-            "period_value", _
-        "98_PeriodList"
-
-    シート仕上げ Worksheets("98_PeriodList")
 
     '==============================================================
     ' 92_LocationID
@@ -889,34 +842,28 @@ NEXT_R:
     WS.Range(WS.Cells(2, KeyCol), WS.Cells(LastRow, KeyCol)).NumberFormat = "@"
     WS.Range(WS.Cells(2, KeyCol), WS.Cells(LastRow, KeyCol)).Value = OutArr
 
-End Sub
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' シート用意
-'   指定のシートが無ければ最後尾に作る（作ったシートは非表示）
-'   ※作成で表示が切り替わるので、元のシートに戻す
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Sub シート用意(ByVal SheetName As String)
-
-    Dim WS As Worksheet
-    Dim ActiveWS As Object
-
-    On Error Resume Next
-    Set WS = ThisWorkbook.Worksheets(SheetName)
-    On Error GoTo 0
-
-    If Not WS Is Nothing Then Exit Sub
-
-    Set ActiveWS = ActiveSheet
-
-    Set WS = ThisWorkbook.Worksheets.Add( _
-                After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count))
-    WS.Name = SheetName
-    WS.Visible = xlSheetHidden
-
-    If Not ActiveWS Is Nothing Then ActiveWS.Activate
+    '--------------------------------------------------------------
+    ' list_key → years の順に並べ替える
+    '   80シートの入力規則（OFFSET＋MATCH＋COUNTIF）で
+    '   「2026|*」「2026|下期|*」の行をまとめて切り出すため、
+    '   同じ年度・上期下期の行が続くようにする
+    '--------------------------------------------------------------
+    With WS.Sort
+        .SortFields.Clear
+        .SortFields.Add Key:=WS.Range(WS.Cells(2, KeyCol), WS.Cells(LastRow, KeyCol)), _
+                        SortOn:=xlSortOnValues, Order:=xlAscending, DataOption:=xlSortNormal
+        .SortFields.Add Key:=WS.Range(WS.Cells(2, ColYears), WS.Cells(LastRow, ColYears)), _
+                        SortOn:=xlSortOnValues, Order:=xlAscending, DataOption:=xlSortNormal
+        .SetRange WS.Range(WS.Cells(1, 1), WS.Cells(LastRow, KeyCol))
+        .Header = xlYes
+        .MatchCase = False
+        .Orientation = xlTopToBottom
+        .Apply
+        .SortFields.Clear
+    End With
 
 End Sub
+
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 ' シートクリア
