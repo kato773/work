@@ -1,816 +1,80 @@
-Option Explicit
-
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 削除SQL生成・DB削除
-'   84_転記元項目、マッピング設定削除
-'     2行目：見出し
-'     3行目以降：削除する項目（名前で指定）
-'       A 年度 / B 上期下期 / C プロジェクトID / D テンプレート名 /
-'       E 事業所名 / F 転記元項目名（必須） / G 転記先項目名
-'   DELETE文は M2 以降に出力
+' データクリア
+'   取得データ（10～13、91～95）と生成データ（81～84）をクリアする
+'   見出し行と入力欄（81～84の入力列）は残す
 '
-'   削除のしかた（1行ごと）
-'     ・転記元項目名のみ        → 転記元項目マスタ（sourcefield）と
-'                                 マッピング（mapping）から、
-'                                 その転記元項目の input_item_id で削除
-'     ・転記元項目名＋転記先項目名 → マッピング（mapping）だけを削除
-'                                 （input_item_id が一致し、output_item_id1～10 の
-'                                   どれかが転記先項目の output_item_id のもの）
+'   生成データ（出力列）
+'     81_転記元項目名（想定値）登録       K～R列（2行目以降）
+'     82_マッピング設定登録               M～AH列（2行目以降）
+'     83_タグ色変更                       K列（2行目以降）
+'     84_転記元項目、マッピング設定削除   M列（2行目以降）
 '
-'   削除前データの保存
-'     削除する直前に、削除対象のデータをDBから抽出し、テーブルごとに保存する
-'       保存先：このブックと同じフォルダの 99_DeleteData（無ければ自動作成）
-'       ファイル：テーブル名_DeleteData_YYYYMMDDhhmmss.xlsx
-'     保存に失敗した場合は、削除せずにロールバックする
-'
-'   名前 → ID の変換は、マスタ取得（80）で取得したシートを使う
-'     テンプレート名 → 93_TemplateID、事業所名 → 92_LocationID
-'     転記元項目名   → 10_転記元項目マスタ（input_item_id）
-'     転記先項目名   → 12_転記先項目マスタ（output_item_id）
-'     ※転記先項目は、転記元項目と同じ プロジェクト・テンプレート・事業所 のものを使う
-'     テンプレート名・事業所名を省略した場合は、その条件で絞らない
-'
-'   対象プロジェクト（1行ごと）
-'     ・プロジェクトIDあり   → そのプロジェクト（年度・上期下期も入力した場合は
-'                              91_ProjectM でその条件に合うことも確認する）
-'     ・年度・上期下期のみ   → 91_ProjectM で条件に合うプロジェクトすべて
-'                              年度　　：years が一致
-'                              上期下期：project_name に「上期」「下期」を含む
-'     ・3つとも空欄          → 91_ProjectM の全プロジェクト
-'     ※年度・上期下期とプロジェクトIDの整合性は1行ずつ確認し、合わない行を
-'       まとめて表示して終了する（プロジェクトの実際の年度・プロジェクト名も表示）
-'     ※プロジェクトIDを入力していない行は、生成前に確認メッセージを出す
-'     ※プロジェクトIDを入力していない行では、テンプレート名・事業所名・
-'       転記元項目が無いプロジェクトは読み飛ばす（1件も無ければエラー）
-'
-'   ※列の位置は固定（下の定数）。
-'     シートの列を挿入・移動した場合は、定数を合わせて変更すること。
+'   ※シートが見つからない場合はエラーで止めずに読み飛ばし、
+'     最後にシート名を表示する
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Sub データクリア()
 
-Private Const SHEET_84 As String = "84_転記元項目、マッピング設定削除"
-
-' 84シートの列（固定）
-Private Const COL_YEAR As String = "A"          ' 年度
-Private Const COL_HALF As String = "B"          ' 上期下期
-Private Const COL_PROJECT As String = "C"       ' プロジェクトID
-Private Const COL_TEMPLATE As String = "D"      ' テンプレート名
-Private Const COL_LOCATION As String = "E"      ' 事業所名
-Private Const COL_INPUT As String = "F"         ' 転記元項目名（必須）
-Private Const COL_OUTPUT As String = "G"        ' 転記先項目名
-Private Const OUT_COL As String = "M"           ' DELETE文の出力列
-Private Const HIDE_RANGE As String = "L:M"      ' 非表示にする列
-
-Private Const DATA_ROW As Long = 3              ' 入力の開始行
-Private Const OUT_ROW As Long = 2               ' DELETE文の出力開始行
-
-' 10_転記元項目マスタ
-Private Const C10_PROJECT As String = "A"       ' project_id
-Private Const C10_TEMPLATE As String = "B"      ' template_id
-Private Const C10_LOCATION As String = "C"      ' location_id
-Private Const C10_ITEM_ID As String = "G"       ' input_item_id
-Private Const C10_ITEM_NAME As String = "H"     ' input_item_name
-
-' 12_転記先項目マスタ
-Private Const C12_PROJECT As String = "A"       ' project_id
-Private Const C12_TEMPLATE As String = "B"      ' template_id
-Private Const C12_LOCATION As String = "C"      ' location_id
-Private Const C12_ITEM_ID As String = "J"       ' output_item_id
-Private Const C12_ITEM_NAME As String = "K"     ' item_name
-
-' 91_ProjectM
-Private Const C91_PROJECT As String = "C"       ' project_id
-Private Const C91_NAME As String = "D"          ' project_name
-Private Const C91_YEARS As String = "E"         ' years
-
-' 92_LocationID / 93_TemplateID（A project_id / B ID / C 名称）
-Private Const CREF_PROJECT As String = "A"
-Private Const CREF_ID As String = "B"
-Private Const CREF_NAME As String = "C"
-
-Private Const SEP As String = vbTab
-Private Const OUT_FILE_MAX As Long = 10
-
-' 削除前データの保存先（このブックと同じフォルダに作る）
-Private Const BACKUP_FOLDER As String = "99_DeleteData"
-
-Sub 削除SQL生成()
-
-    Dim WS As Worksheet
-    Dim WS_Project As Worksheet
-    Dim WS_Template As Worksheet
-    Dim WS_Location As Worksheet
-    Dim WS_Input As Worksheet
-    Dim WS_Output As Worksheet
-
-    Dim LastRow As Long
-    Dim RowNo As Long
-    Dim N As Long
-    Dim i As Long
-    Dim k As Long
-    Dim ColNo As Variant
-
-    Dim InYear As String, InHalf As String, InProject As String
-    Dim TplName As String, LocName As String
-    Dim InputName As String, OutputName As String
-
-    Dim RowProjects As Collection
-    Dim PrjV As Variant
-    Dim PrjID As String
-    Dim TargetMsg As String
-    Dim TargetAns As VbMsgBoxResult
-    Dim NgCount As Long             ' 年度・上期下期とプロジェクトIDが合わない行の数
-    Dim NgMsg As String
-    Dim ActYear As String           ' 91_ProjectM 上のプロジェクトの年度
-    Dim ActName As String           ' 91_ProjectM 上のプロジェクト名
-
-    ' 名前 → ID
-    Dim TemplateIDs As Object       ' project_id + template_name → Dictionary(template_id)
-    Dim LocationIDs As Object       ' project_id + location_name → Dictionary(location_id)
-    Dim InputRows As Object         ' project_id + input_item_name → Collection(Array(template, location, input_item_id))
-    Dim OutputIDs As Object         ' project_id + template + location + item_name → Dictionary(output_item_id)
-    Dim NeedInput As Object, NeedOutput As Object
-
-    Dim A1 As Variant, A2 As Variant, A3 As Variant, A4 As Variant, A5 As Variant
-    Dim Key As String
-
-    Dim TplSet As Object, LocSet As Object
-    Dim Item As Variant
-    Dim InItemID As String
-    Dim OutSet As Object
-    Dim OutList As String
-    Dim RowHit As Long
-
-    ' DELETE文
-    Dim SQLList As Collection
-    Dim LabelList As Collection
-    Dim SQLSeen As Object
-    Dim SrcCount As Long            ' 転記元項目ごと削除（sourcefield＋mapping）
-    Dim MapOnlyCount As Long        ' マッピングのみ削除
-    Dim SQL As String
-    Dim Cond As String
-    Dim OutArr() As Variant
-
-    Dim DB_DSN As String
-    Dim EnvName As String
     Dim Ans As VbMsgBoxResult
-
-    Dim Conn As Object
-    Dim Affected As Long
-    Dim DeleteCount As Long
-    Dim ZeroList As String
-    Dim StartTime As Single
-    Dim ProcTime As Long
-
     Dim ErrNo As Long
     Dim ErrDesc As String
+    Dim Missing As String
 
-    ' 削除前データの保存
-    Dim BackupDir As String
-    Dim BackupStamp As String
-    Dim BackupList As String
-    Dim BackupDone As Boolean
+    Ans = MsgBox( _
+        "取得データ・生成データをクリアします。" & vbCrLf & _
+        "（各シートの見出し行と入力欄は残ります）" & vbCrLf & vbCrLf & _
+        "よろしいですか？", _
+        vbYesNo + vbQuestion + vbDefaultButton2, _
+        "データクリア")
+
+    If Ans = vbNo Then Exit Sub
 
     On Error GoTo ERR_HANDLER
-
-    '==============================================================
-    ' 接続先判定
-    '   ボタン押下直後に判定する（本番の警告をすぐ出すため）
-    '==============================================================
-    Select Case Worksheets("MENU").Range("AR3").Value
-
-        Case 1
-            DB_DSN = "sihon-egdata-dev-postgresql"
-            EnvName = "開発"
-
-        Case 2
-            DB_DSN = "sihon-egdata-it-postgresql"
-            EnvName = "検証"
-
-        Case 3
-            DB_DSN = "sihon-egdata-stg-postgresql"
-            EnvName = "本番"
-
-        Case Else
-            MsgBox "接続先環境を選択してください。", _
-                    vbExclamation, _
-                    "入力エラー"
-            Exit Sub
-
-    End Select
-
-    '==============================================================
-    ' 本番環境の警告
-    '   本番のときだけ表示（開発・検証は表示しない）
-    '   はい → 後続処理へ／いいえ → 何もせずに終了
-    '==============================================================
-    If Not 本番接続確認(EnvName) Then Exit Sub
-
-    Set WS = Worksheets(SHEET_84)
-    Set WS_Project = Worksheets("91_ProjectM")
-    Set WS_Location = Worksheets("92_LocationID")
-    Set WS_Template = Worksheets("93_TemplateID")
-    Set WS_Input = Worksheets("10_転記元項目マスタ")
-    Set WS_Output = Worksheets("12_転記先項目マスタ")
-
-    '==============================================================
-    ' 出力領域クリア（値・罫線）
-    '==============================================================
-    With WS.Range(OUT_COL & OUT_ROW & ":" & OUT_COL & WS.Rows.Count)
-        .ClearContents
-        .Borders.LineStyle = xlNone
-    End With
-
-    '==============================================================
-    ' L～M列（DELETE文）を非表示
-    '   処理の最初に非表示にするので、入力エラーで途中終了しても非表示になる
-    '   ※非表示の列にもDELETE文は書き込まれる
-    '     中身を確認したいときは、K列とN列の見出しを選択して右クリック→「再表示」
-    '==============================================================
-    WS.Columns(HIDE_RANGE).Hidden = True
-
-    '==============================================================
-    ' 入力最終行（A～G列で一番下の行）
-    '==============================================================
-    LastRow = DATA_ROW - 1
-
-    For Each ColNo In Array(COL_YEAR, COL_HALF, COL_PROJECT, COL_TEMPLATE, _
-                            COL_LOCATION, COL_INPUT, COL_OUTPUT)
-        N = WS.Cells(WS.Rows.Count, ColNo).End(xlUp).Row
-        If N > LastRow Then LastRow = N
-    Next ColNo
-
-    If LastRow < DATA_ROW Then
-        MsgBox SHEET_84 & "に入力がありません。" & vbCrLf & _
-               "（" & DATA_ROW & "行目以降に入力してください）", vbExclamation, "入力エラー"
-        Exit Sub
-    End If
-
-    '==============================================================
-    ' 入力チェック・対象プロジェクトの確認
-    '   見つけた時点でポップアップを出して終了する
-    '==============================================================
-    For RowNo = DATA_ROW To LastRow
-
-        If IsBlankInputRow(WS, RowNo) Then GoTo NEXT_CHECK
-
-        InYear = NormYear(WS.Cells(RowNo, COL_YEAR).Value)
-        InHalf = CellText(WS.Cells(RowNo, COL_HALF).Value)
-        InProject = CellText(WS.Cells(RowNo, COL_PROJECT).Value)
-        InputName = CellText(WS.Cells(RowNo, COL_INPUT).Value)
-
-        If InHalf <> "" And InHalf <> "上期" And InHalf <> "下期" Then
-            MsgBox SHEET_84 & "の上期下期は「上期」または「下期」を指定してください。" & vbCrLf & _
-                   "行：" & RowNo & vbCrLf & _
-                   "上期下期：" & InHalf, vbExclamation, "入力エラー"
-            Exit Sub
-        End If
-
-        If InputName = "" Then
-            MsgBox SHEET_84 & "に転記元項目名が設定されていません。" & vbCrLf & _
-                   "行：" & RowNo, vbExclamation, "入力エラー"
-            Exit Sub
-        End If
-
-        If InProject <> "" Then
-
-            ' 年度・上期下期も入力した場合は、条件に合うプロジェクトか確認
-            '   合わない行は記録して次の行へ（最後にまとめて表示）
-            If InYear <> "" Or InHalf <> "" Then
-                If FindProjects(WS_Project, InYear, InHalf, InProject).Count = 0 Then
-
-                    NgCount = NgCount + 1
-
-                    If GetProjectInfo(WS_Project, InProject, ActYear, ActName) Then
-                        NgMsg = NgMsg & "　行" & RowNo & "：" & InProject & " は " & _
-                                ActYear & "年度（" & ActName & "）です。" & _
-                                "入力：" & InputLabel(InYear, InHalf) & vbCrLf
-                    Else
-                        NgMsg = NgMsg & "　行" & RowNo & "：" & InProject & _
-                                " は91_ProjectMにありません。" & vbCrLf
-                    End If
-
-                End If
-            End If
-
-        Else
-
-            ' プロジェクトIDなし → 確認メッセージ用に記録
-            Set RowProjects = FindProjects(WS_Project, InYear, InHalf, "")
-
-            If RowProjects.Count = 0 Then
-
-                ' 記録して次の行へ（最後にまとめて表示）
-                NgCount = NgCount + 1
-                NgMsg = NgMsg & "　行" & RowNo & "：" & InputLabel(InYear, InHalf) & _
-                        " のプロジェクトはありません。" & vbCrLf
-
-            Else
-
-                TargetMsg = TargetMsg & _
-                    "　行" & RowNo & "：" & CondLabel(InYear, InHalf) & _
-                    "（" & RowProjects.Count & "件）" & vbCrLf
-
-            End If
-
-        End If
-
-NEXT_CHECK:
-    Next RowNo
-
-    '==============================================================
-    ' 年度・上期下期とプロジェクトIDが合わない行があれば、まとめて表示して終了
-    '==============================================================
-    If NgCount > 0 Then
-
-        MsgBox "年度・上期下期とプロジェクトIDが合っていない行があります（" & NgCount & "件）。" & vbCrLf & vbCrLf & _
-               NgMsg & vbCrLf & _
-               SHEET_84 & "の入力を見直してください。" & vbCrLf & _
-               "（91_ProjectMが古い場合は、マスタ取得（80）をやり直してください）", _
-               vbExclamation, "入力エラー"
-        Exit Sub
-
-    End If
-
-    '==============================================================
-    ' プロジェクトIDを入力していない行がある場合の確認
-    '   3つとも空欄 → 全プロジェクト
-    '   年度のみ     → XXXX年度のプロジェクト
-    '   上期下期のみ → 上期（下期）のプロジェクト
-    '==============================================================
-    If TargetMsg <> "" Then
-
-        TargetAns = MsgBox( _
-            "プロジェクトIDが入力されていない行があります。" & vbCrLf & _
-            "次のプロジェクトを対象にしてDELETE文を生成します。" & vbCrLf & vbCrLf & _
-            TargetMsg & vbCrLf & _
-            "※テンプレート名・事業所名・転記元項目が無いプロジェクトは読み飛ばします。" & vbCrLf & vbCrLf & _
-            "宜しいですか？", _
-            vbYesNo + vbExclamation + vbDefaultButton2, _
-            "対象プロジェクトの確認")
-
-        If TargetAns <> vbYes Then Exit Sub
-
-    End If
 
     Application.ScreenUpdating = False
-    Application.StatusBar = "削除SQL生成：マスタ読込中..."
 
     '==============================================================
-    ' 検索する項目名を集める（マスタ読込を絞るため）
+    ' DB取得データ（2行目以降・全列）
     '==============================================================
-    Set NeedInput = CreateObject("Scripting.Dictionary")
-    Set NeedOutput = CreateObject("Scripting.Dictionary")
-
-    For RowNo = DATA_ROW To LastRow
-        NeedInput(CellText(WS.Cells(RowNo, COL_INPUT).Value)) = True
-        NeedOutput(CellText(WS.Cells(RowNo, COL_OUTPUT).Value)) = True
-    Next RowNo
-
-    '==============================================================
-    ' 93_TemplateID / 92_LocationID
-    '   key：project_id + 名称 → ID の Dictionary
-    '==============================================================
-    Set TemplateIDs = LoadNameToIDs(WS_Template)
-    Set LocationIDs = LoadNameToIDs(WS_Location)
+    ClearArea "10_転記元項目マスタ", 2, "A", "", False, Missing
+    ClearArea "11_マッピング", 2, "A", "", False, Missing
+    ClearArea "12_転記先項目マスタ", 2, "A", "", False, Missing
+    ClearArea "13_タグ", 2, "A", "", False, Missing
+    ClearArea "91_ProjectM", 2, "A", "", False, Missing
+    ClearArea "92_LocationID", 2, "A", "", False, Missing
+    ClearArea "93_TemplateID", 2, "A", "", False, Missing
+    ClearArea "94_InputItemID", 2, "A", "", False, Missing
+    ClearArea "95_mappingID", 2, "A", "", False, Missing
 
     '==============================================================
-    ' 10_転記元項目マスタ
-    '   key：project_id + input_item_name
-    '   → Array(template_id, location_id, input_item_id) の Collection
+    ' 生成データ（値・罫線）
     '==============================================================
-    Set InputRows = CreateObject("Scripting.Dictionary")
+    ClearArea "81_転記元項目名（想定値）登録", 2, "K", "R", True, Missing
+    ClearArea "82_マッピング設定登録", 2, "M", "AH", True, Missing
+    ClearArea "83_タグ色変更", 2, "K", "K", True, Missing
+    ClearArea "84_転記元項目、マッピング設定削除", 2, "M", "M", True, Missing
 
-    N = LastDataRow(WS_Input) - 1
-    If N > 0 Then
-        A1 = ReadCol(WS_Input, C10_PROJECT, N)
-        A2 = ReadCol(WS_Input, C10_TEMPLATE, N)
-        A3 = ReadCol(WS_Input, C10_LOCATION, N)
-        A4 = ReadCol(WS_Input, C10_ITEM_ID, N)
-        A5 = ReadCol(WS_Input, C10_ITEM_NAME, N)
-
-        For i = 1 To N
-            If NeedInput.Exists(CellText(A5(i, 1))) And CellText(A4(i, 1)) <> "" Then
-                Key = CellText(A1(i, 1)) & SEP & CellText(A5(i, 1))
-                If Not InputRows.Exists(Key) Then InputRows.Add Key, New Collection
-                InputRows(Key).Add Array(CellText(A2(i, 1)), CellText(A3(i, 1)), CellText(A4(i, 1)))
-            End If
-        Next i
-    End If
-
-    '==============================================================
-    ' 12_転記先項目マスタ
-    '   key：project_id + template_id + location_id + item_name
-    '   → output_item_id の Dictionary（12か月分などをまとめる）
-    '==============================================================
-    Set OutputIDs = CreateObject("Scripting.Dictionary")
-
-    If NeedOutput.Count > 1 Or Not NeedOutput.Exists("") Then
-
-        Application.StatusBar = "削除SQL生成：12_転記先項目マスタ読込中..."
-
-        N = LastDataRow(WS_Output) - 1
-        If N > 0 Then
-            A1 = ReadCol(WS_Output, C12_PROJECT, N)
-            A2 = ReadCol(WS_Output, C12_TEMPLATE, N)
-            A3 = ReadCol(WS_Output, C12_LOCATION, N)
-            A4 = ReadCol(WS_Output, C12_ITEM_ID, N)
-            A5 = ReadCol(WS_Output, C12_ITEM_NAME, N)
-
-            For i = 1 To N
-                If CellText(A5(i, 1)) <> "" And NeedOutput.Exists(CellText(A5(i, 1))) _
-                   And CellText(A4(i, 1)) <> "" Then
-                    Key = CellText(A1(i, 1)) & SEP & CellText(A2(i, 1)) & SEP & _
-                          CellText(A3(i, 1)) & SEP & CellText(A5(i, 1))
-                    If Not OutputIDs.Exists(Key) Then OutputIDs.Add Key, CreateObject("Scripting.Dictionary")
-                    OutputIDs(Key)(CellText(A4(i, 1))) = True
-                End If
-            Next i
-        End If
-
-    End If
-
-    Application.StatusBar = "削除SQL生成：DELETE文生成中..."
-
-    '==============================================================
-    ' DELETE文生成
-    '==============================================================
-    Set SQLList = New Collection
-    Set LabelList = New Collection
-    Set SQLSeen = CreateObject("Scripting.Dictionary")
-
-    For RowNo = DATA_ROW To LastRow
-
-        If IsBlankInputRow(WS, RowNo) Then GoTo NEXT_ROW
-
-        InYear = NormYear(WS.Cells(RowNo, COL_YEAR).Value)
-        InHalf = CellText(WS.Cells(RowNo, COL_HALF).Value)
-        InProject = CellText(WS.Cells(RowNo, COL_PROJECT).Value)
-        TplName = CellText(WS.Cells(RowNo, COL_TEMPLATE).Value)
-        LocName = CellText(WS.Cells(RowNo, COL_LOCATION).Value)
-        InputName = CellText(WS.Cells(RowNo, COL_INPUT).Value)
-        OutputName = CellText(WS.Cells(RowNo, COL_OUTPUT).Value)
-
-        If InProject <> "" Then
-            Set RowProjects = New Collection
-            RowProjects.Add InProject
-        Else
-            Set RowProjects = FindProjects(WS_Project, InYear, InHalf, "")
-        End If
-
-        RowHit = 0
-
-        For Each PrjV In RowProjects
-
-            PrjID = CStr(PrjV)
-
-            '------------------------------------------------------
-            ' テンプレート名 → template_id（省略時は絞らない）
-            '------------------------------------------------------
-            Set TplSet = Nothing
-            If TplName <> "" Then
-                Key = PrjID & SEP & TplName
-                If Not TemplateIDs.Exists(Key) Then
-                    If InProject = "" Then GoTo NEXT_PRJ
-                    Call EndWithError("テンプレートIDが取得できません。" & vbCrLf & _
-                        "93_TemplateIDにテンプレート名が見つかりません。" & vbCrLf & _
-                        "行：" & RowNo & vbCrLf & _
-                        "ProjectID：" & PrjID & vbCrLf & _
-                        "テンプレート名：" & TplName)
-                    Exit Sub
-                End If
-                Set TplSet = TemplateIDs(Key)
-            End If
-
-            '------------------------------------------------------
-            ' 事業所名 → location_id（省略時は絞らない）
-            '------------------------------------------------------
-            Set LocSet = Nothing
-            If LocName <> "" Then
-                Key = PrjID & SEP & LocName
-                If Not LocationIDs.Exists(Key) Then
-                    If InProject = "" Then GoTo NEXT_PRJ
-                    Call EndWithError("事業所IDが取得できません。" & vbCrLf & _
-                        "92_LocationIDに事業所名が見つかりません。" & vbCrLf & _
-                        "行：" & RowNo & vbCrLf & _
-                        "ProjectID：" & PrjID & vbCrLf & _
-                        "事業所名：" & LocName)
-                    Exit Sub
-                End If
-                Set LocSet = LocationIDs(Key)
-            End If
-
-            '------------------------------------------------------
-            ' 転記元項目名 → input_item_id（10_転記元項目マスタ）
-            '------------------------------------------------------
-            Key = PrjID & SEP & InputName
-            If Not InputRows.Exists(Key) Then GoTo NEXT_PRJ
-
-            For Each Item In InputRows(Key)
-
-                ' テンプレート・事業所で絞る
-                If Not TplSet Is Nothing Then
-                    If Not TplSet.Exists(CStr(Item(0))) Then GoTo NEXT_ITEM
-                End If
-                If Not LocSet Is Nothing Then
-                    If Not LocSet.Exists(CStr(Item(1))) Then GoTo NEXT_ITEM
-                End If
-
-                InItemID = Replace(CStr(Item(2)), "'", "''")
-
-                If OutputName = "" Then
-
-                    '----------------------------------------------
-                    ' 転記元項目名のみ → mapping と sourcefield から削除
-                    '----------------------------------------------
-                    SQL = "delete from sihon_egdata_pg_table_mapping where input_item_id = '" & InItemID & "';"
-                    If Not SQLSeen.Exists(SQL) Then
-                        SQLSeen.Add SQL, True
-                        SQLList.Add SQL
-                        LabelList.Add "mapping（行" & RowNo & "：" & InputName & " / " & Item(2) & "）"
-
-                        SQL = "delete from sihon_egdata_pg_table_sourcefield where input_item_id = '" & InItemID & "';"
-                        SQLSeen(SQL) = True
-                        SQLList.Add SQL
-                        LabelList.Add "sourcefield（行" & RowNo & "：" & InputName & " / " & Item(2) & "）"
-
-                        SrcCount = SrcCount + 1
-                    End If
-
-                    RowHit = RowHit + 1
-
-                Else
-
-                    '----------------------------------------------
-                    ' 転記元項目名＋転記先項目名 → mapping だけ削除
-                    '   転記先項目は、転記元項目と同じ
-                    '   プロジェクト・テンプレート・事業所のもの
-                    '----------------------------------------------
-                    Key = PrjID & SEP & CStr(Item(0)) & SEP & CStr(Item(1)) & SEP & OutputName
-                    If Not OutputIDs.Exists(Key) Then GoTo NEXT_ITEM
-
-                    Set OutSet = OutputIDs(Key)
-                    OutList = InList(OutSet)
-
-                    Cond = ""
-                    For k = 1 To OUT_FILE_MAX
-                        If Cond <> "" Then Cond = Cond & " or "
-                        Cond = Cond & "output_item_id" & k & " IN (" & OutList & ")"
-                    Next k
-
-                    SQL = "delete from sihon_egdata_pg_table_mapping where input_item_id = '" & InItemID & "'" & _
-                          " and (" & Cond & ");"
-
-                    If Not SQLSeen.Exists(SQL) Then
-                        SQLSeen.Add SQL, True
-                        SQLList.Add SQL
-                        LabelList.Add "mapping（行" & RowNo & "：" & InputName & " → " & OutputName & " / " & Item(2) & "）"
-                        MapOnlyCount = MapOnlyCount + 1
-                    End If
-
-                    RowHit = RowHit + 1
-
-                End If
-
-NEXT_ITEM:
-            Next Item
-
-NEXT_PRJ:
-        Next PrjV
-
-        '----------------------------------------------------------
-        ' 1件も見つからなかった行はエラー
-        '----------------------------------------------------------
-        If RowHit = 0 Then
-
-            If OutputName = "" Then
-                Call EndWithError("転記元項目が10_転記元項目マスタに見つかりません。" & vbCrLf & _
-                    "行：" & RowNo & vbCrLf & _
-                    "対象：" & IIf(InProject <> "", InProject, CondLabel(InYear, InHalf)) & vbCrLf & _
-                    IIf(TplName <> "", "テンプレート名：" & TplName & vbCrLf, "") & _
-                    IIf(LocName <> "", "事業所名：" & LocName & vbCrLf, "") & _
-                    "転記元項目名：" & InputName)
-            Else
-                Call EndWithError("転記元項目と同じテンプレート・事業所の転記先項目が見つかりません。" & vbCrLf & _
-                    "（10_転記元項目マスタ／12_転記先項目マスタ）" & vbCrLf & _
-                    "行：" & RowNo & vbCrLf & _
-                    "対象：" & IIf(InProject <> "", InProject, CondLabel(InYear, InHalf)) & vbCrLf & _
-                    IIf(TplName <> "", "テンプレート名：" & TplName & vbCrLf, "") & _
-                    IIf(LocName <> "", "事業所名：" & LocName & vbCrLf, "") & _
-                    "転記元項目名：" & InputName & vbCrLf & _
-                    "転記先項目名：" & OutputName)
-            End If
-            Exit Sub
-
-        End If
-
-NEXT_ROW:
-    Next RowNo
-
-    Application.StatusBar = False
     Application.ScreenUpdating = True
 
-    If SQLList.Count = 0 Then
-        MsgBox "生成されたDELETE文がありません。", vbExclamation, "データ削除"
-        Exit Sub
-    End If
-
-    '==============================================================
-    ' M2以降に出力・罫線
-    '==============================================================
-    ReDim OutArr(1 To SQLList.Count, 1 To 1)
-    For i = 1 To SQLList.Count
-        OutArr(i, 1) = SQLList(i)
-    Next i
-
-    With WS.Range(OUT_COL & OUT_ROW).Resize(SQLList.Count, 1)
-        .NumberFormat = "@"
-        .Value = OutArr
-        With .Borders
-            .LineStyle = xlContinuous
-            .Weight = xlThin
-            .Color = RGB(0, 0, 0)
-        End With
-    End With
-
-    '==============================================================
-    ' 確認（削除は元に戻せないため、既定ボタンは「いいえ」）
-    '==============================================================
-    Ans = MsgBox( _
-        "DELETE文の生成が完了しました。" & vbCrLf & _
-        "転記元項目ごと削除（転記元項目マスタ＋マッピング）：" & SrcCount & "件" & vbCrLf & _
-        "マッピングのみ削除：" & MapOnlyCount & "件" & vbCrLf & _
-        "DELETE文：" & SQLList.Count & "件" & vbCrLf & vbCrLf & _
-        "接続先：" & EnvName & "環境" & vbCrLf & _
-        "このままDBから削除しますか？（元に戻せません）", _
-        vbYesNo + vbExclamation + vbDefaultButton2, _
-        "データ削除")
-
-    If Ans <> vbYes Then Exit Sub
-
-    '==============================================================
-    ' 削除前データの保存先（このブックと同じフォルダの 99_DeleteData）
-    '   フォルダが無ければ作る
-    '==============================================================
-    If ThisWorkbook.Path = "" Then
-        MsgBox "このブックが保存されていないため、削除前データの保存先が決められません。" & vbCrLf & _
-               "ブックを保存してから再実行してください。DBへの削除は行っていません。", _
-               vbExclamation, "データ削除"
-        Exit Sub
-    End If
-
-    If LCase$(Left$(ThisWorkbook.Path, 4)) = "http" Then
-        MsgBox "このブックがOneDrive・SharePoint上で開かれているため、" & vbCrLf & _
-               "削除前データの保存先（99_DeleteData）フォルダを作れません。" & vbCrLf & _
-               "PCのフォルダにあるブックを開いて再実行してください。DBへの削除は行っていません。", _
-               vbExclamation, "データ削除"
-        Exit Sub
-    End If
-
-    BackupDir = ThisWorkbook.Path & "\" & BACKUP_FOLDER
-
-    If Dir(BackupDir, vbDirectory) = "" Then MkDir BackupDir
-
-    BackupStamp = Format(Now, "yyyymmddhhnnss")
-
-    '==============================================================
-    ' 前回の結果をクリア（MENU）
-    '==============================================================
-    With Worksheets("MENU")
-        .Range("AM16").Value = ""
-        .Range("AP16").Value = ""
-        .Range("AS16").Value = ""
-    End With
-
-    StartTime = Timer
-
-    '==============================================================
-    ' DB接続
-    '==============================================================
-    Set Conn = CreateObject("ADODB.Connection")
-
-    Conn.Open "DSN=" & DB_DSN & ";"
-
-    '==============================================================
-    ' DB削除（トランザクション）
-    '   1. 削除するデータを抽出し、テーブルごとにxlsxで保存
-    '      99_DeleteData\テーブル名_DeleteData_YYYYMMDDhhmmss.xlsx
-    '      （保存に失敗した場合は削除しない）
-    '   2. 削除
-    '   全件成功したらコミット、1件でも失敗したら全件ロールバック
-    '==============================================================
-    On Error GoTo DELETE_ERR
-
-    Conn.BeginTrans
-
-    BackupList = SaveDeleteData(Conn, SQLList, BackupDir, BackupStamp)
-    BackupDone = True
-
-    For i = 1 To SQLList.Count
-
-        ' 末尾の ; は外して実行
-        SQL = SQLList(i)
-        If Right$(SQL, 1) = ";" Then SQL = Left$(SQL, Len(SQL) - 1)
-
-        Affected = 0
-        Conn.Execute SQL, Affected
-
-        DeleteCount = DeleteCount + Affected
-
-        If Affected = 0 Then
-            ZeroList = ZeroList & "・" & LabelList(i) & vbCrLf
-        End If
-
-    Next i
-
-    Conn.CommitTrans
-
-    On Error GoTo ERR_HANDLER
-
-    Conn.Close
-    Set Conn = Nothing
-
-    ProcTime = CLng(Timer - StartTime)
-
-    '==============================================================
-    ' 結果をMENUに転記
-    '==============================================================
-    With Worksheets("MENU")
-        .Range("AM16").Value = EnvName
-        .Range("AP16").NumberFormat = "0""秒"""
-        .Range("AP16").Value = ProcTime
-        .Range("AS16").NumberFormat = "0""件"""
-        .Range("AS16").Value = DeleteCount
-    End With
-
-    If ZeroList <> "" Then
-        MsgBox _
-            "データ削除が完了しました。" & vbCrLf & _
-            "削除件数：" & DeleteCount & "件" & vbCrLf & vbCrLf & _
-            "削除前データの保存先：" & BackupDir & vbCrLf & _
-            BackupList & vbCrLf & _
-            "以下は削除対象が0件でした（該当データなし）。" & vbCrLf & _
-            ZeroList, _
-            vbExclamation, _
-            "完了"
+    If Missing = "" Then
+        MsgBox "データクリアが完了しました。", vbInformation, "データクリア"
     Else
-        MsgBox _
-            "データ削除が完了しました。" & vbCrLf & _
-            "削除件数：" & DeleteCount & "件" & vbCrLf & vbCrLf & _
-            "削除前データの保存先：" & BackupDir & vbCrLf & _
-            BackupList, _
-            vbInformation, _
-            "完了"
+        MsgBox "データクリアが完了しました。" & vbCrLf & vbCrLf & _
+               "次のシートが見つからないため、クリアしていません。" & vbCrLf & _
+               Missing, vbExclamation, "データクリア"
     End If
-
-    Exit Sub
-
-DELETE_ERR:
-
-    ' On Error Resume Next でErrが消えるため、先に退避する
-    ErrNo = Err.Number
-    ErrDesc = Err.Description
-
-    On Error Resume Next
-
-    If Not Conn Is Nothing Then
-        Conn.RollbackTrans
-        Conn.Close
-    End If
-
-    Set Conn = Nothing
-
-    Application.ScreenUpdating = True
-    Application.DisplayAlerts = True
-
-    MsgBox _
-        IIf(BackupDone, _
-            "DB削除中にエラーが発生しました。", _
-            "削除前データの抽出・保存中にエラーが発生しました。（" & BackupDir & "）") & vbCrLf & _
-        "削除内容はロールバックされました（DBは変更されていません）。" & vbCrLf & vbCrLf & _
-        "エラー番号：" & ErrNo & vbCrLf & _
-        "エラー内容：" & ErrDesc, _
-        vbCritical
 
     Exit Sub
 
 ERR_HANDLER:
 
+    ' 先に退避（後続の処理でErrが消えないように）
     ErrNo = Err.Number
     ErrDesc = Err.Description
 
-    On Error Resume Next
-
-    Application.StatusBar = False
     Application.ScreenUpdating = True
 
-    If Not Conn Is Nothing Then
-        If Conn.State <> 0 Then Conn.Close
-    End If
-
-    Set Conn = Nothing
-
     MsgBox _
-        "処理中にエラーが発生しました。" & vbCrLf & _
+        "データクリア中にエラーが発生しました。" & vbCrLf & _
         "エラー番号：" & ErrNo & vbCrLf & _
         "エラー内容：" & ErrDesc, _
         vbCritical, _
@@ -819,428 +83,51 @@ ERR_HANDLER:
 End Sub
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 削除するデータを抽出して、テーブルごとにxlsxで保存する
-'   DELETE文（delete from テーブル where 条件;）から
-'   テーブルごとに select * from テーブル where (条件1) or (条件2) … を作って抽出
-'   保存先：BackupDir\テーブル名_DeleteData_YYYYMMDDhhmmss.xlsx
-'   抽出が0件のテーブルはファイルを作らない
-'   戻り値：結果の一覧（完了メッセージ用）
-'   ※エラーは呼び出し側に返す（呼び出し側でロールバックし、削除しない）
+' 指定シートの StartRow 行目以降、StartCol～EndCol 列をクリア
+'   EndCol が空欄なら右端の列まで
+'   絞り込み中のフィルターは全件表示に戻してからクリアする
+'   （フィルターの矢印はそのまま残す）
+'   ClearBorders：罫線も消す
+'   シートが無い場合は Missing にシート名を追加して何もしない
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function SaveDeleteData( _
-    ByVal Conn As Object, _
-    ByVal SQLList As Collection, _
-    ByVal BackupDir As String, _
-    ByVal Stamp As String) As String
+Private Sub ClearArea( _
+    ByVal SheetName As String, _
+    ByVal StartRow As Long, _
+    ByVal StartCol As String, _
+    ByVal EndCol As String, _
+    ByVal ClearBorders As Boolean, _
+    ByRef Missing As String)
 
-    Dim Tables As Object            ' テーブル名 → 条件（or でつないだもの）
-    Dim V As Variant
-    Dim S As String
-    Dim P As Long
-    Dim TableName As String
-    Dim Cond As String
-    Dim T As Variant
-
-    Dim Rs As Object
-    Dim WB As Workbook
-    Dim WS_Out As Worksheet
-    Dim F As Long
-    Dim RowCount As Long
-    Dim FileName As String
-    Dim Result As String
-
-    Dim ErrNo As Long
-    Dim ErrDesc As String
-
-    On Error GoTo SAVE_ERR
-
-    '--------------------------------------------------------------
-    ' DELETE文をテーブルごとにまとめる
-    '--------------------------------------------------------------
-    Set Tables = CreateObject("Scripting.Dictionary")
-
-    For Each V In SQLList
-
-        S = Trim$(CStr(V))
-        If Right$(S, 1) = ";" Then S = Left$(S, Len(S) - 1)
-
-        P = InStr(1, S, " where ", vbTextCompare)
-
-        TableName = Trim$(Mid$(S, Len("delete from ") + 1, P - Len("delete from ") - 1))
-        Cond = Mid$(S, P + Len(" where "))
-
-        If Tables.Exists(TableName) Then
-            Tables(TableName) = Tables(TableName) & " or (" & Cond & ")"
-        Else
-            Tables.Add TableName, "(" & Cond & ")"
-        End If
-
-    Next V
-
-    Application.ScreenUpdating = False
-    Application.DisplayAlerts = False
-
-    '--------------------------------------------------------------
-    ' テーブルごとに抽出して保存
-    '--------------------------------------------------------------
-    For Each T In Tables.Keys
-
-        Set Rs = Conn.Execute("select * from " & T & " where " & Tables(T))
-
-        If Rs.EOF Then
-
-            Result = Result & "・" & T & "：0件（ファイルなし）" & vbCrLf
-
-        Else
-
-            Set WB = Workbooks.Add(xlWBATWorksheet)
-            Set WS_Out = WB.Worksheets(1)
-            WS_Out.Name = Left$(CStr(T), 31)
-
-            ' 見出し
-            For F = 0 To Rs.Fields.Count - 1
-                WS_Out.Cells(1, F + 1).Value = Rs.Fields(F).Name
-            Next F
-
-            ' データは文字列として貼り付け（IDの0埋め・"="始まりの計算式を崩さない）
-            WS_Out.Range(WS_Out.Cells(2, 1), WS_Out.Cells(WS_Out.Rows.Count, Rs.Fields.Count)).NumberFormat = "@"
-
-            RowCount = WS_Out.Range("A2").CopyFromRecordset(Rs)
-
-            With WS_Out.Range(WS_Out.Cells(1, 1), WS_Out.Cells(1, Rs.Fields.Count))
-                .Font.Bold = True
-                .Interior.Color = RGB(&H9B, &HC2, &HE6)
-            End With
-
-            WS_Out.Cells.EntireColumn.AutoFit
-            WS_Out.Range("A1").AutoFilter
-
-            FileName = BackupDir & "\" & T & "_DeleteData_" & Stamp & ".xlsx"
-
-            WB.SaveAs FileName:=FileName, FileFormat:=51     ' 51 = xlsx
-            WB.Close SaveChanges:=False
-            Set WB = Nothing
-
-            Result = Result & "・" & T & "_DeleteData_" & Stamp & ".xlsx（" & RowCount & "件）" & vbCrLf
-
-        End If
-
-        Rs.Close
-        Set Rs = Nothing
-
-    Next T
-
-    Application.DisplayAlerts = True
-    Application.ScreenUpdating = True
-
-    SaveDeleteData = Result
-
-    Exit Function
-
-SAVE_ERR:
-
-    ErrNo = Err.Number
-    ErrDesc = Err.Description
+    Dim WS As Worksheet
+    Dim Target As Range
+    Dim LastCol As Long
 
     On Error Resume Next
-
-    If Not WB Is Nothing Then WB.Close SaveChanges:=False
-    If Not Rs Is Nothing Then
-        If Rs.State <> 0 Then Rs.Close
-    End If
-
-    Application.DisplayAlerts = True
-    Application.ScreenUpdating = True
-
+    Set WS = ThisWorkbook.Worksheets(SheetName)
     On Error GoTo 0
 
-    Err.Raise ErrNo, "SaveDeleteData", ErrDesc
+    If WS Is Nothing Then
+        Missing = Missing & "・" & SheetName & vbCrLf
+        Exit Sub
+    End If
 
-End Function
+    ' 絞り込み解除（隠れている行も確実にクリアするため）
+    If WS.AutoFilterMode Then
+        If WS.FilterMode Then WS.ShowAllData
+    End If
 
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 画面更新を戻してからエラーメッセージを出す（呼び出し側で Exit Sub）
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Sub EndWithError(ByVal Msg As String)
+    If EndCol = "" Then
+        LastCol = WS.Columns.Count
+    Else
+        LastCol = WS.Columns(EndCol).Column
+    End If
 
-    Application.StatusBar = False
-    Application.ScreenUpdating = True
+    Set Target = WS.Range(WS.Cells(StartRow, StartCol), WS.Cells(WS.Rows.Count, LastCol))
 
-    MsgBox Msg, vbExclamation, "入力エラー"
+    Target.ClearContents
+
+    If ClearBorders Then
+        Target.Borders.LineStyle = xlNone
+    End If
 
 End Sub
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 入力行（A～G列）がすべて空欄か
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function IsBlankInputRow(ByVal WS As Worksheet, ByVal RowNo As Long) As Boolean
-
-    IsBlankInputRow = (Trim(WS.Cells(RowNo, COL_YEAR).Value & WS.Cells(RowNo, COL_HALF).Value & _
-                            WS.Cells(RowNo, COL_PROJECT).Value & WS.Cells(RowNo, COL_TEMPLATE).Value & _
-                            WS.Cells(RowNo, COL_LOCATION).Value & WS.Cells(RowNo, COL_INPUT).Value & _
-                            WS.Cells(RowNo, COL_OUTPUT).Value) = "")
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 92_LocationID / 93_TemplateID を読み込む
-'   key：project_id + 名称 → ID の Dictionary（同じ名称が複数IDでも全部持つ）
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function LoadNameToIDs(ByVal WS_Ref As Worksheet) As Object
-
-    Dim Result As Object
-    Dim N As Long
-    Dim i As Long
-    Dim A1 As Variant, A2 As Variant, A3 As Variant
-    Dim Key As String
-
-    Set Result = CreateObject("Scripting.Dictionary")
-
-    N = LastDataRow(WS_Ref) - 1
-
-    If N > 0 Then
-
-        A1 = ReadCol(WS_Ref, CREF_PROJECT, N)
-        A2 = ReadCol(WS_Ref, CREF_ID, N)
-        A3 = ReadCol(WS_Ref, CREF_NAME, N)
-
-        For i = 1 To N
-            If CellText(A2(i, 1)) <> "" Then
-                Key = CellText(A1(i, 1)) & SEP & CellText(A3(i, 1))
-                If Not Result.Exists(Key) Then Result.Add Key, CreateObject("Scripting.Dictionary")
-                Result(Key)(CellText(A2(i, 1))) = True
-            End If
-        Next i
-
-    End If
-
-    Set LoadNameToIDs = Result
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' Dictionary のキーを SQL の IN 句用にする（'ID1','ID2'）
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function InList(ByVal D As Object) As String
-
-    Dim K As Variant
-    Dim S As String
-
-    For Each K In D.Keys
-        If S <> "" Then S = S & ","
-        S = S & "'" & Replace(CStr(K), "'", "''") & "'"
-    Next K
-
-    InList = S
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' A列の最終行
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function LastDataRow(ByVal WS_Ref As Worksheet) As Long
-
-    LastDataRow = WS_Ref.Cells(WS_Ref.Rows.Count, "A").End(xlUp).Row
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 2行目からN行分の列を2次元配列で読む（1件でも配列で返す）
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function ReadCol(ByVal WS_Ref As Worksheet, ByVal ColLetter As String, ByVal N As Long) As Variant
-
-    Dim Arr() As Variant
-
-    If N = 1 Then
-        ReDim Arr(1 To 1, 1 To 1)
-        Arr(1, 1) = WS_Ref.Range(ColLetter & "2").Value
-        ReadCol = Arr
-    Else
-        ReadCol = WS_Ref.Range(ColLetter & "2").Resize(N, 1).Value
-    End If
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' セルの値を文字列に（エラー値・空は ""、前後の空白を除く）
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function CellText(ByVal V As Variant) As String
-
-    If IsError(V) Or IsEmpty(V) Or IsNull(V) Then
-        CellText = ""
-    Else
-        CellText = Trim$(CStr(V))
-    End If
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 年度の入力値をそろえる（「2026年度」→「2026」）
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function NormYear(ByVal V As Variant) As String
-
-    Dim S As String
-
-    S = CellText(V)
-
-    If Right$(S, 2) = "年度" Then S = Trim(Left$(S, Len(S) - 2))
-
-    NormYear = S
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 条件の表示名（確認メッセージ用）
-'   例）2026年度・下期のプロジェクト／全プロジェクト
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function CondLabel(ByVal InYear As String, ByVal InHalf As String) As String
-
-    Dim S As String
-
-    If InYear <> "" Then S = InYear & "年度"
-
-    If InHalf <> "" Then
-        If S <> "" Then S = S & "・"
-        S = S & InHalf
-    End If
-
-    If S = "" Then
-        CondLabel = "全プロジェクト"
-    Else
-        CondLabel = S & "のプロジェクト"
-    End If
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 入力した年度・上期下期の表示名（エラーメッセージ用）
-'   例）2025年度・下期／2025年度／下期
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function InputLabel(ByVal InYear As String, ByVal InHalf As String) As String
-
-    Dim S As String
-
-    If InYear <> "" Then S = InYear & "年度"
-
-    If InHalf <> "" Then
-        If S <> "" Then S = S & "・"
-        S = S & InHalf
-    End If
-
-    InputLabel = S
-
-End Function
-
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 91_ProjectM からプロジェクトの年度・プロジェクト名を取得（エラーメッセージ用）
-'   ActYear：years（「年度」は外す）　ActName：project_name
-'   見つからなければ False
-'   ※事業所ごとに行があるため、最初に見つかった行を使う
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function GetProjectInfo( _
-    ByVal WS_Project As Worksheet, _
-    ByVal InProject As String, _
-    ByRef ActYear As String, _
-    ByRef ActName As String) As Boolean
-
-    Dim R As Long
-    Dim LastRow As Long
-
-    ActYear = ""
-    ActName = ""
-    GetProjectInfo = False
-
-    LastRow = WS_Project.Cells(WS_Project.Rows.Count, C91_PROJECT).End(xlUp).Row
-
-    For R = 2 To LastRow
-
-        If CellText(WS_Project.Cells(R, C91_PROJECT).Value) = InProject Then
-
-            ActYear = NormYear(WS_Project.Cells(R, C91_YEARS).Value)
-            ActName = CellText(WS_Project.Cells(R, C91_NAME).Value)
-            GetProjectInfo = True
-            Exit Function
-
-        End If
-
-    Next R
-
-End Function
-
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 91_ProjectM から条件に合う project_id を集める（重複なし）
-'   InYear     ：years が一致（空欄なら条件にしない）
-'   InHalf     ：project_name に「上期」「下期」を含む（空欄なら条件にしない）
-'   InProject  ：project_id が一致（空欄なら条件にしない）
-'   ※91_ProjectM は事業所ごとに行があるため、同じ project_id は1件にまとめる
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function FindProjects( _
-    ByVal WS_Project As Worksheet, _
-    ByVal InYear As String, _
-    ByVal InHalf As String, _
-    ByVal InProject As String) As Collection
-
-    Dim Result As New Collection
-    Dim Seen As Object
-    Dim R As Long
-    Dim LastRow As Long
-    Dim PID As String
-
-    Set Seen = CreateObject("Scripting.Dictionary")
-
-    LastRow = WS_Project.Cells(WS_Project.Rows.Count, C91_PROJECT).End(xlUp).Row
-
-    For R = 2 To LastRow
-
-        PID = CellText(WS_Project.Cells(R, C91_PROJECT).Value)
-
-        If PID = "" Then GoTo NEXT_R
-        If Seen.Exists(PID) Then GoTo NEXT_R
-
-        If InProject <> "" Then
-            If PID <> InProject Then GoTo NEXT_R
-        End If
-
-        If InYear <> "" Then
-            If NormYear(WS_Project.Cells(R, C91_YEARS).Value) <> InYear Then GoTo NEXT_R
-        End If
-
-        If InHalf <> "" Then
-            If InStr(1, CellText(WS_Project.Cells(R, C91_NAME).Value), InHalf, vbBinaryCompare) = 0 Then GoTo NEXT_R
-        End If
-
-        Seen.Add PID, True
-        Result.Add PID
-
-NEXT_R:
-    Next R
-
-    Set FindProjects = Result
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 本番環境の接続確認（このモジュール専用：Private）
-'   本番のときだけ警告を出す（開発・検証は何も出さずに True）
-'   「はい」なら True、「いいえ」なら False
-'   ボタンの初期選択は「いいえ」（Enter の押し続けで実行されないように）
-'   ※各モジュールに Private で持たせるので、他のモジュールに同じ名前が
-'     あっても名前の重複エラーにならない
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function 本番接続確認(ByVal EnvName As String) As Boolean
-
-    If EnvName <> "本番" Then
-        本番接続確認 = True
-        Exit Function
-    End If
-
-    本番接続確認 = (MsgBox( _
-        "本番環境DBに接続しますが宜しいですか？" & vbCrLf & vbCrLf & _
-        "実行した更新・削除処理は即座に本番データへ反映され、元に戻すことはできません。" & vbCrLf & _
-        "操作内容を十分に確認したうえで実行してください。", _
-        vbYesNo + vbExclamation + vbDefaultButton2, _
-        "本番環境への接続") = vbYes)
-
-End Function
