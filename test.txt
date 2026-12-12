@@ -8,15 +8,16 @@
 '  ・84シートで C列（プロジェクトID）・D列（テンプレート名）・E列（事業所名）を
 '    入力したとき、または F列・G列のセルを選んだときに、その行の C・D・E で
 '    一覧を作り直す
-'      98_ItemList A列：転記元項目名（10_転記元項目マスタ の input_item_name）
-'      98_ItemList B列：転記先項目名（12_転記先項目マスタ の item_name）
+'      98_ItemList C列：転記元項目名（10_転記元項目マスタ の input_item_name）
+'      98_ItemList D列：転記先項目名（12_転記先項目マスタ の item_name）
 '      ・どちらも重複なし・昇順
 '      ・絞り込みは 10・12 の list_key（project_id|template_name|location_name）で行う
 '          プロジェクトID：一致（空欄なら全プロジェクト）
 '          テンプレート名：一致（空欄なら全テンプレート）
 '          事業所名　　　：一致（空欄なら全事業所）
 '        → 3つとも空欄なら、10・12 にある全項目名（重複なし）
-'  ・84シートの F列・G列の入力規則は 98_ItemList の A列・B列を参照する
+'  ・84シートの F列・G列の入力規則は 98_ItemList の C列・D列を参照する
+'  ・98_ItemList の A列・B列は 82シート用に空けておく（84からは触らない）
 '  ・行ごとに C・D・E が違っても、F列・G列のセルを選んだ時点でその行の一覧に
 '    切り替わる（98_ItemList は「いま選んでいる行」の一覧）
 '  ・98_ItemList は無ければ自動で作る（非表示）
@@ -43,14 +44,14 @@
 '    2. 「データ」→「データの入力規則」→「設定」タブ
 '    3. 入力値の種類：リスト、元の値に次の式を入力して「OK」
 '
-'      =OFFSET('98_ItemList'!$A$2,0,0,MAX(COUNTA('98_ItemList'!$A:$A)-1,1),1)
+'      =OFFSET('98_ItemList'!$C$2,0,0,MAX(COUNTA('98_ItemList'!$C:$C)-1,1),1)
 '
 '  手順4　84シート G列（転記先項目名）の入力規則を変更する
 '    1. 84シートの G3 から下を選択
 '    2. 「データ」→「データの入力規則」→「設定」タブ
 '    3. 入力値の種類：リスト、元の値に次の式を入力して「OK」
 '
-'      =OFFSET('98_ItemList'!$B$2,0,0,MAX(COUNTA('98_ItemList'!$B:$B)-1,1),1)
+'      =OFFSET('98_ItemList'!$D$2,0,0,MAX(COUNTA('98_ItemList'!$D:$D)-1,1),1)
 '
 '  ※手順3・4の入力規則では「エラー メッセージ」タブの
 '    「無効なデータが入力されたらエラー メッセージを表示する」のチェックを外すと、
@@ -158,16 +159,16 @@ Private Sub 項目一覧作成(ByVal RowNo As Long, ByVal Force As Boolean)
                       ProjectID, TplName, LocName, OutputNames)
 
     '--------------------------------------------------------------
-    ' 98_ItemList に書き出す（A列：転記元項目名、B列：転記先項目名）
+    ' 98_ItemList に書き出す（C列：転記元項目名、D列：転記先項目名）
     '--------------------------------------------------------------
     Set WS_List = GetListSheet()
 
-    WS_List.Cells.ClearContents
-    WS_List.Range("A1").Value = "input_item_name"
-    WS_List.Range("B1").Value = "item_name"
+    WS_List.Columns("C:D").ClearContents        ' A・B列（82用）は消さない
+    WS_List.Range("C1").Value = "input_item_name"
+    WS_List.Range("D1").Value = "item_name"
 
-    Call WriteSorted(WS_List, 1, InputNames)
-    Call WriteSorted(WS_List, 2, OutputNames)
+    Call WriteSorted(WS_List, 3, InputNames)
+    Call WriteSorted(WS_List, 4, OutputNames)
 
     LastListKey = Key
 
