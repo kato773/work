@@ -12,9 +12,10 @@
 '      98_ItemList B列：転記先項目名（12_転記先項目マスタ の item_name）
 '      ・どちらも重複なし・昇順
 '      ・絞り込みは 10・12 の list_key（project_id|template_name|location_name）で行う
-'          プロジェクトID：一致（必須。空欄なら一覧は空）
+'          プロジェクトID：一致（空欄なら全プロジェクト）
 '          テンプレート名：一致（空欄なら全テンプレート）
 '          事業所名　　　：一致（空欄なら全事業所）
+'        → 3つとも空欄なら、10・12 にある全項目名（重複なし）
 '  ・84シートの F列・G列の入力規則は 98_ItemList の A列・B列を参照する
 '  ・行ごとに C・D・E が違っても、F列・G列のセルを選んだ時点でその行の一覧に
 '    切り替わる（98_ItemList は「いま選んでいる行」の一覧）
@@ -34,7 +35,7 @@
 '         同じ名前が2つにならないよう中身をまとめる
 '
 '  手順2　98_ItemList を作る
-'    84シートの F3 などをクリックする（C3 にプロジェクトIDが入っていれば一覧が入る）
+'    84シートの F3 などをクリックする（C3～E3 の条件で一覧が入る。空欄なら全項目名）
 '    → 非表示シート「98_ItemList」が作られる
 '
 '  手順3　84シート F列（転記元項目名）の入力規則を変更する
@@ -145,17 +146,16 @@ Private Sub 項目一覧作成(ByVal RowNo As Long, ByVal Force As Boolean)
     Application.EnableEvents = False
 
     '--------------------------------------------------------------
-    ' 10・12 から一覧を集める（プロジェクトIDが空欄なら空の一覧）
+    ' 10・12 から一覧を集める
+    '   空欄の条件は絞り込まない（3つとも空欄なら全項目名）
     '--------------------------------------------------------------
     Set InputNames = CreateObject("Scripting.Dictionary")
     Set OutputNames = CreateObject("Scripting.Dictionary")
 
-    If ProjectID <> "" Then
-        Call CollectNames(SHEET_INPUT, "list_key", "input_item_name", _
-                          ProjectID, TplName, LocName, InputNames)
-        Call CollectNames(SHEET_OUTPUT, "list_key", "item_name", _
-                          ProjectID, TplName, LocName, OutputNames)
-    End If
+    Call CollectNames(SHEET_INPUT, "list_key", "input_item_name", _
+                      ProjectID, TplName, LocName, InputNames)
+    Call CollectNames(SHEET_OUTPUT, "list_key", "item_name", _
+                      ProjectID, TplName, LocName, OutputNames)
 
     '--------------------------------------------------------------
     ' 98_ItemList に書き出す（A列：転記元項目名、B列：転記先項目名）
@@ -253,8 +253,10 @@ Private Sub CollectNames( _
         N = UBound(Parts)
         If N < 2 Then GoTo NEXT_R
 
-        ' プロジェクトID
-        If Parts(0) <> ProjectID Then GoTo NEXT_R
+        ' プロジェクトID（空欄なら全プロジェクト）
+        If ProjectID <> "" Then
+            If Parts(0) <> ProjectID Then GoTo NEXT_R
+        End If
 
         ' テンプレート名（先頭と末尾を除いた部分）
         If TplName <> "" Then
