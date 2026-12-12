@@ -1,57 +1,59 @@
 '==================================================================
-' 84_転記元項目、マッピング設定削除：転記元項目名・転記先項目名のプルダウン
+' 82_マッピング設定登録：転記元項目名・転記先項目名のプルダウン
 '   プロジェクトID・テンプレート名・事業所名から一覧をVBAで作り、
-'   98_ItemList シートに書き出して、84シートの入力規則から参照する
+'   98_ItemList シートの A列・B列に書き出して、82シートの入力規則から参照する
+'   （84シート用と同じしくみ。84シートは 98_ItemList の C列・D列を使う）
 '==================================================================
 '
 '【しくみ】
-'  ・84シートで C列（プロジェクトID）・D列（テンプレート名）・E列（事業所名）を
-'    入力したとき、または F列・G列のセルを選んだときに、その行の C・D・E で
+'  ・82シートで C列（プロジェクトID）・D列（テンプレート名）・E列（事業所名）を
+'    入力したとき、または G列・H列のセルを選んだときに、その行の C・D・E で
 '    一覧を作り直す
-'      98_ItemList C列：転記元項目名（10_転記元項目マスタ の input_item_name）
-'      98_ItemList D列：転記先項目名（12_転記先項目マスタ の item_name）
+'      98_ItemList A列：転記元項目名（10_転記元項目マスタ の input_item_name）
+'      98_ItemList B列：転記先項目名（12_転記先項目マスタ の item_name）
 '      ・どちらも重複なし・昇順
 '      ・絞り込みは 10・12 の list_key（project_id|template_name|location_name）で行う
 '          プロジェクトID：一致（空欄なら全プロジェクト）
 '          テンプレート名：一致（空欄なら全テンプレート）
 '          事業所名　　　：一致（空欄なら全事業所）
 '        → 3つとも空欄なら、10・12 にある全項目名（重複なし）
-'  ・84シートの F列・G列の入力規則は 98_ItemList の C列・D列を参照する
-'  ・98_ItemList の A列・B列は 82シート用に空けておく（84からは触らない）
-'  ・行ごとに C・D・E が違っても、F列・G列のセルを選んだ時点でその行の一覧に
-'    切り替わる（98_ItemList は「いま選んでいる行」の一覧）
+'  ・82シートの G列・H列の入力規則は 98_ItemList の A列・B列を参照する
+'  ・98_ItemList の C列・D列は 84シート用（82からは触らない）
+'  ・行ごとに C・D・E が違っても、G列・H列のセルを選んだ時点でその行の一覧に
+'    切り替わる（98_ItemList の A・B列は「82でいま選んでいる行」の一覧）
 '  ・98_ItemList は無ければ自動で作る（非表示）
 '
 '【設定手順】
 '  手順1　コードを貼り付ける
 '    1. Alt＋F11 で VBE を開く
 '    2. 左の「Microsoft Excel Objects」の中の
-'       「SheetXX (84_転記元項目、マッピング設定削除)」をダブルクリック
-'       ※標準モジュール（M84 など）ではなく、84シートのシートモジュールに貼ること
+'       「SheetXX (82_マッピング設定登録)」をダブルクリック
+'       ※標準モジュール（M82 など）ではなく、82シートのシートモジュールに貼ること
 '         （シートモジュールでないとイベントが動かない）
+'       ※84シートのシートモジュールとは別の場所。84に貼ったコードはそのまま残す
 '    3. この下の「ここから」～「ここまで」を貼り付けて保存（.xlsm のまま）
 '       ※コード画面の先頭に既に「Option Explicit」がある場合は、貼り付けた側の
 '         「Option Explicit」を1行消す（2つあるとエラーになる）
 '       ※既に Worksheet_Change／Worksheet_SelectionChange がある場合は、
 '         同じ名前が2つにならないよう中身をまとめる
 '
-'  手順2　98_ItemList を作る
-'    84シートの F3 などをクリックする（C3～E3 の条件で一覧が入る。空欄なら全項目名）
-'    → 非表示シート「98_ItemList」が作られる
+'  手順2　一覧を作る
+'    82シートの G2 などをクリックする（C2～E2 の条件で一覧が入る。空欄なら全項目名）
+'    → 98_ItemList の A列・B列に一覧が入る（98_ItemList が無ければ作られる）
 '
-'  手順3　84シート F列（転記元項目名）の入力規則を変更する
-'    1. 84シートの F3 から下を選択（F3 をクリック → Ctrl＋Shift＋↓）
+'  手順3　82シート G列（転記元項目名）の入力規則を変更する
+'    1. 82シートの G2 から下を選択（G2 をクリック → Ctrl＋Shift＋↓）
 '    2. 「データ」→「データの入力規則」→「設定」タブ
 '    3. 入力値の種類：リスト、元の値に次の式を入力して「OK」
 '
-'      =OFFSET('98_ItemList'!$C$2,0,0,MAX(COUNTA('98_ItemList'!$C:$C)-1,1),1)
+'      =OFFSET('98_ItemList'!$A$2,0,0,MAX(COUNTA('98_ItemList'!$A:$A)-1,1),1)
 '
-'  手順4　84シート G列（転記先項目名）の入力規則を変更する
-'    1. 84シートの G3 から下を選択
+'  手順4　82シート H列（転記先項目名）の入力規則を変更する
+'    1. 82シートの H2 から下を選択
 '    2. 「データ」→「データの入力規則」→「設定」タブ
 '    3. 入力値の種類：リスト、元の値に次の式を入力して「OK」
 '
-'      =OFFSET('98_ItemList'!$D$2,0,0,MAX(COUNTA('98_ItemList'!$D:$D)-1,1),1)
+'      =OFFSET('98_ItemList'!$B$2,0,0,MAX(COUNTA('98_ItemList'!$B:$B)-1,1),1)
 '
 '  ※手順3・4の入力規則では「エラー メッセージ」タブの
 '    「無効なデータが入力されたらエラー メッセージを表示する」のチェックを外すと、
@@ -61,9 +63,10 @@
 '【注意】
 '  ・一覧は 10・12 の内容から作るので、先に M80（マスタ取得）を実行しておくこと
 '  ・マクロを無効にして開いた場合は一覧が作り直されない（前の一覧のまま）
-'  ・84シートの見出しは2行目、データは3行目から
+'  ・82シートの見出しは1行目、データは2行目から
+'  ・F列（タグ名）・I列（入力タイプ）の入力規則は今のまま（変更しない）
 '==================================================================
-' ここから（84_転記元項目、マッピング設定削除 のシートモジュールに貼り付け）
+' ここから（82_マッピング設定登録 のシートモジュールに貼り付け）
 '==================================================================
 Option Explicit
 
@@ -71,12 +74,12 @@ Private Const LIST_SHEET As String = "98_ItemList"
 Private Const SHEET_INPUT As String = "10_転記元項目マスタ"
 Private Const SHEET_OUTPUT As String = "12_転記先項目マスタ"
 
-Private Const FIRST_ROW As Long = 3             ' 84シートのデータ開始行
+Private Const FIRST_ROW As Long = 2             ' 82シートのデータ開始行
 Private Const COL_PROJECT As Long = 3           ' C プロジェクトID
 Private Const COL_TEMPLATE As Long = 4          ' D テンプレート名
 Private Const COL_LOCATION As Long = 5          ' E 事業所名
-Private Const COL_INPUT As Long = 6             ' F 転記元項目名
-Private Const COL_OUTPUT As Long = 7            ' G 転記先項目名
+Private Const COL_INPUT As Long = 7             ' G 転記元項目名
+Private Const COL_OUTPUT As Long = 8            ' H 転記先項目名
 
 Private LastListKey As String                   ' 前回一覧を作った条件（同じなら作り直さない）
 
@@ -97,7 +100,7 @@ Private Sub Worksheet_Change(ByVal Target As Range)
 End Sub
 
 '------------------------------------------------------------------
-' F列・G列のセルを選んだとき → その行の条件で一覧を作り直す
+' G列・H列のセルを選んだとき → その行の条件で一覧を作り直す
 '------------------------------------------------------------------
 Private Sub Worksheet_SelectionChange(ByVal Target As Range)
 
@@ -159,16 +162,16 @@ Private Sub 項目一覧作成(ByVal RowNo As Long, ByVal Force As Boolean)
                       ProjectID, TplName, LocName, OutputNames)
 
     '--------------------------------------------------------------
-    ' 98_ItemList に書き出す（C列：転記元項目名、D列：転記先項目名）
+    ' 98_ItemList に書き出す（A列：転記元項目名、B列：転記先項目名）
     '--------------------------------------------------------------
     Set WS_List = GetListSheet()
 
-    WS_List.Columns("C:D").ClearContents        ' A・B列（82用）は消さない
-    WS_List.Range("C1").Value = "input_item_name"
-    WS_List.Range("D1").Value = "item_name"
+    WS_List.Columns("A:B").ClearContents        ' C・D列（84用）は消さない
+    WS_List.Range("A1").Value = "input_item_name"
+    WS_List.Range("B1").Value = "item_name"
 
-    Call WriteSorted(WS_List, 3, InputNames)
-    Call WriteSorted(WS_List, 4, OutputNames)
+    Call WriteSorted(WS_List, 1, InputNames)
+    Call WriteSorted(WS_List, 2, OutputNames)
 
     LastListKey = Key
 
@@ -227,7 +230,7 @@ Private Sub CollectNames( _
     ColName = HeaderCol(WS, NameHeader)
 
     If ColKey = 0 Or ColName = 0 Then
-        Err.Raise vbObjectError + 8401, , _
+        Err.Raise vbObjectError + 8201, , _
             SheetName & " に " & KeyHeader & "・" & NameHeader & " の列が見つかりません。"
     End If
 
@@ -385,7 +388,7 @@ Private Function GetListSheet() As Worksheet
         WS.Name = LIST_SHEET
         WS.Visible = xlSheetHidden
 
-        Me.Activate                     ' シート追加で表示が切り替わるので84に戻す
+        Me.Activate                     ' シート追加で表示が切り替わるので82に戻す
 
     End If
 
