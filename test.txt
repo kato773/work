@@ -32,8 +32,6 @@
 '    ・A～G列に条件を入れてボタンを押す → 条件に合う行だけが I3 以降に入る
 '
 '【動き】
-'  0. 本番環境のときは接続の警告を出す（いいえで終了）
-'     条件（または全件）・接続先を表示して実行前に確認する（いいえで終了。何もクリアしない）
 '  1. I～Z列の3行目以降をクリア（値・罫線）
 '  2. 「削除対象確認SQL」シートの B列（1行目～最終行）をつなげて SELECT 文にする
 '  3. 84シートの A～G列（3行目以降）に条件がある行があれば、WHERE を付ける
@@ -57,7 +55,7 @@
 '  6. 件数を表示
 '
 '【注意】
-'  ・SELECT のみで、DBは変更しない
+'  ・SELECT のみで、DBは変更しない（本番環境でも警告は出さない）
 '  ・84シートの見出しは2行目、データは3行目から
 '  ・今の M84（削除SQL生成）は DELETE 文を M列2行目以降に書き、L:M列を非表示にする。
 '    I～Z列の表と重なるので、M84 を実行すると表の L・M列が非表示になり、M列に
@@ -103,7 +101,6 @@ Public Sub 絞り込み適用()
     Dim ErrDesc As String
     Dim ErrMsg As String
     Dim Area As Range
-    Dim Ans As VbMsgBoxResult
 
     '==============================================================
     ' 接続先（MENU!AR3）
@@ -127,13 +124,6 @@ Public Sub 絞り込み適用()
             Exit Sub
 
     End Select
-
-    '==============================================================
-    ' 本番環境の警告
-    '   本番のときだけ表示（開発・検証は表示しない）
-    '   はい → 後続処理へ／いいえ → 何もせずに終了
-    '==============================================================
-    If Not 本番接続確認(EnvName) Then Exit Sub
 
     Set WS = ThisWorkbook.Worksheets(SHEET_84)
 
@@ -164,33 +154,6 @@ Public Sub 絞り込み適用()
     Else
         SQL = AddWhere(BaseSQL, WhereSQL)
     End If
-
-    '==============================================================
-    ' 実行前の確認
-    '   「いいえ」なら何もせずに終了（I～Z列もクリアしない）
-    '==============================================================
-    If CondCount = 0 Then
-        Ans = MsgBox( _
-            "A～G列に条件が入力されていません。" & vbCrLf & _
-            "全件を取得して、I列3行目以降に貼り付けます。" & vbCrLf & vbCrLf & _
-            "※I～Z列の3行目以降は、取得前にクリアします。" & vbCrLf & vbCrLf & _
-            "接続先：" & EnvName & "環境" & vbCrLf & _
-            "宜しいですか？", _
-            vbYesNo + vbQuestion + vbDefaultButton2, _
-            "絞り込み適用")
-    Else
-        Ans = MsgBox( _
-            "次の条件で取得して、I列3行目以降に貼り付けます。" & vbCrLf & _
-            "（行の中はAND、行どうしはOR）" & vbCrLf & vbCrLf & _
-            CondDisplay & vbCrLf & _
-            "※I～Z列の3行目以降は、取得前にクリアします。" & vbCrLf & vbCrLf & _
-            "接続先：" & EnvName & "環境" & vbCrLf & _
-            "宜しいですか？", _
-            vbYesNo + vbQuestion + vbDefaultButton2, _
-            "絞り込み適用")
-    End If
-
-    If Ans <> vbYes Then Exit Sub
 
     On Error GoTo ERR_HANDLER
 
@@ -630,30 +593,6 @@ Private Function NormYear(ByVal V As Variant) As String
     If Right$(S, 2) = "年度" Then S = Trim$(Left$(S, Len(S) - 2))
 
     NormYear = S
-
-End Function
-
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 本番環境の接続確認（このモジュール専用：Private）
-'   本番のときだけ警告を出す（開発・検証は何も出さずに True）
-'   「はい」なら True、「いいえ」なら False
-'   ボタンの初期選択は「いいえ」（Enter の押し続けで実行されないように）
-'   ※各モジュールに Private で持たせるので、他のモジュールに同じ名前が
-'     あっても名前の重複エラーにならない
-'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function 本番接続確認(ByVal EnvName As String) As Boolean
-
-    If EnvName <> "本番" Then
-        本番接続確認 = True
-        Exit Function
-    End If
-
-    本番接続確認 = (MsgBox( _
-        "本番環境DBに接続しますが宜しいですか？" & vbCrLf & vbCrLf & _
-        "実行した更新・削除処理は即座に本番データへ反映され、元に戻すことはできません。" & vbCrLf & _
-        "操作内容を十分に確認したうえで実行してください。", _
-        vbYesNo + vbExclamation + vbDefaultButton2, _
-        "本番環境への接続") = vbYes)
 
 End Function
 '==================================================================
