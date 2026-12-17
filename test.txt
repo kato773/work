@@ -8,6 +8,7 @@
 '  ・84シートのフィルターの絞り込みを解除してから処理する
 '    （フィルターの矢印はそのまま残す。絞り込みだけ解除して全行を表示）
 '  ・AC列3行目以降（M84 が出力した DELETE文）もクリアする
+'  ・AB列・AC列を非表示にする（Q列・U列と一緒に）
 '
 '【今回の変更の手順】
 '  ※M85_削除対象絞り込み を設定済みの場合
@@ -66,7 +67,7 @@
 '  4. 結果を I3 から貼り付け（18列：I 削除対象 ～ Z 転記先座標）
 '       M列はプロジェクト名
 '       値はすべて文字列として貼る（「=」で始まる計算式や先頭0の値が変わらないように）
-'  5. 貼り付けた範囲に罫線を引き、Q列（マッピンググループID）・U列（転記先項目ID）を非表示
+'  5. 貼り付けた範囲に罫線を引き、Q列（マッピンググループID）・U列（転記先項目ID）・AB列・AC列（DELETE文）を非表示
 '  6. 件数を表示
 '
 '【注意】
@@ -93,7 +94,7 @@ Private Const COL_OUTPUT As Long = 7                ' G 転記先項目名
 
 Private Const OUT_FIRST_COL As String = "I"         ' 結果の貼り付け開始列
 Private Const OUT_LAST_COL As String = "Z"          ' 結果の最終列（クリア・罫線の範囲）
-Private Const HIDE_COLS As String = "Q:Q,U:U"       ' 非表示にする列
+Private Const HIDE_COLS As String = "Q:Q,U:U,AB:AC" ' 非表示にする列（Q・U列、DELETE文のAB・AC列）
 Private Const SQL_OUT_COL As String = "AC"          ' M84 の DELETE文の出力列（3行目以降をクリア）
 
 Public Sub 絞り込み適用()
