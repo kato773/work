@@ -1,83 +1,382 @@
 '==================================================================
-' 84シート「絞込結果クリア」ボタン（専用モジュール）
-'   I～Z列と AC列（M84 の DELETE文）の3行目以降をクリアする（値・罫線）
-'   AB列・AC列を非表示にする
-'   ※行は削除しない（A～G列の条件はそのまま残る）
-'   ※Q・U列の非表示はそのまま
-'   ※メッセージは出さない
+' 82シート（シートモジュール）：98_ItemList の作り直しのタイミング変更
 '==================================================================
 '
 '【今回の変更】
-'  ・AC列3行目以降（DELETE文）もクリアし、AB列・AC列を非表示にする
-'  ・M86_絞込結果クリア の中身を全部消して、この下の「ここから」～「ここまで」を
-'    貼り直す（ボタンはそのままで良い）
+'  ・G列・H列のセルを選んだときは、前回と同じ条件でも必ず 98_ItemList を作り直す
+'    （今までは、同じ条件なら作り直さなかったため、マスタ取得（80）で 10・12 を
+'      更新した後などに、古いリストのままになることがあった）
+'  ・C～E列を変えたときに作り直すのは今までどおり
+'  ※Excel には「リストボックスを開く直前」のイベントが無いため、
+'    G列・H列のセルを選んだ時点（▼が表示された時点）で作り直す。
+'    ▼をクリックするとセルが選ばれるので、その時点でリストは最新になる
+'  ※すでに選んでいるセルの▼を開き直した場合は、選び直しが起きないため作り直されない。
+'    その場合は、いったん別のセルを選んでから選び直す
 '
-'【設定手順】
-'  手順1　標準モジュールを追加してコードを貼り付ける
-'    1. Alt＋F11 で VBE を開く
-'    2. 左の「プロジェクト」ウィンドウでブック（VBAProject）を右クリック
-'       →「挿入」→「標準モジュール」
-'    3. 追加されたモジュールのプロパティ（F4）で「(オブジェクト名)」を
-'       「M86_絞込結果クリア」に変更（名前は任意。他と重ならなければ良い）
-'    4. この下の「ここから」～「ここまで」を貼り付けて保存（.xlsm のまま）
-'       ※コード画面の先頭に既に「Option Explicit」がある場合は、貼り付けた側の
-'         「Option Explicit」を1行消す（2つあるとエラーになる）
+'【手順】
+'  1. Alt＋F11 で VBE を開き、左の一覧で 82シートのシートモジュール
+'     （「Sheet13 (82_…)」のように 82 のシート名が付いたもの）をダブルクリック
+'  2. 中身を全部消して、この下の「ここから」～「ここまで」を貼り付けて保存
+'     ※標準モジュールには貼らないこと（シートのイベントが動かない）
+'  3. G列またはH列のセルを選んで、▼のリストが C～E列の条件どおりになることを確認
 '
-'  手順2　M85_削除対象絞り込み から「絞込結果クリア」を消す
-'    前回の版（M85 に絞込結果クリアを入れた版）を貼った場合だけ必要。
-'    同じ名前の Public Sub が2つあると、ボタンを押したときに
-'    「あいまいな名前が検出されました」のエラーになる。
-'    → M85_削除対象絞り込み の「Public Sub 絞込結果クリア()」～「End Sub」を削除する
-'      （または M85 の中身を全部消して、絞込結果クリアの無い版を貼り直す）
-'
-'  手順3　84シートに「絞込結果クリア」ボタンを置く
-'    ・既にボタンを置いている場合：ボタンを右クリック →「マクロの登録」で
-'      「絞込結果クリア」を選び直して「OK」
-'    ・まだ無い場合：「開発」タブ →「挿入」→「フォーム コントロール」の「ボタン」で
-'      84シートにボタンを描き（1～2行目か Z列より右）、「マクロの登録」で
-'      「絞込結果クリア」を選んで「OK」。右クリック →「テキストの編集」で名前を入力
+'【リストが更新されないとき】
+'  ・他のマクロがエラーで止まり、イベントが止まったままのことがある。
+'    VBE の「イミディエイト」ウィンドウ（Ctrl＋G）で
+'      Application.EnableEvents = True
+'    と入力して Enter を押すと戻る（Excel を開き直しても戻る）
 '
 '==================================================================
-' ここから（標準モジュール M86_絞込結果クリア に貼り付け）
+' ここから（82シートのシートモジュールに貼り付け）
 '==================================================================
 Option Explicit
 
-Private Const SHEET_84 As String = "84_転記元項目、マッピング設定削除"
-Private Const FIRST_ROW As Long = 3                 ' 84シートのデータ開始行
-Private Const CLEAR_FIRST_COL As String = "I"       ' クリアする最初の列
-Private Const CLEAR_LAST_COL As String = "Z"        ' クリアする最後の列
-Private Const SQL_OUT_COL As String = "AC"          ' M84 の DELETE文の出力列（3行目以降をクリア）
-Private Const HIDE_COLS As String = "AB:AC"         ' 非表示にする列（DELETE文のAB・AC列）
+Private Const LIST_SHEET As String = "98_ItemList"
+Private Const SHEET_INPUT As String = "10_転記元項目マスタ"
+Private Const SHEET_OUTPUT As String = "12_転記先項目マスタ"
 
-Public Sub 絞込結果クリア()
+Private Const FIRST_ROW As Long = 2             ' 82シートのデータ開始行
+Private Const COL_PROJECT As Long = 3           ' C プロジェクトID
+Private Const COL_TEMPLATE As Long = 4          ' D テンプレート名
+Private Const COL_LOCATION As Long = 5          ' E 事業所名
+Private Const COL_INPUT As Long = 7             ' G 転記元項目名
+Private Const COL_OUTPUT As Long = 8            ' H 転記先項目名
+
+Private LastListKey As String                   ' 前回一覧を作った条件（同じなら作り直さない）
+
+'------------------------------------------------------------------
+' C～E列を入力したとき → その行の条件で一覧を作り直す
+'------------------------------------------------------------------
+Private Sub Worksheet_Change(ByVal Target As Range)
+
+    Dim Area As Range
+
+    Set Area = Intersect(Target, Me.Range(Me.Cells(FIRST_ROW, COL_PROJECT), _
+                                          Me.Cells(Me.Rows.Count, COL_LOCATION)))
+    If Area Is Nothing Then Exit Sub
+
+    ' 複数行を一度に変えた場合は、最後の行の条件で作る
+    Call 項目一覧作成(Area.Cells(Area.Cells.Count).Row, True)
+
+End Sub
+
+'------------------------------------------------------------------
+' G列・H列のセルを選んだとき → その行の条件で一覧を必ず作り直す
+'   Excel には「リストを開く直前」のイベントが無いため、
+'   セルを選んだ時点（▼が出た時点）で作り直す
+'   前回と同じ条件でも作り直す（10・12 をマスタ取得で更新した後や、
+'   98_ItemList が書き換わった後でも、最新のリストになるように）
+'------------------------------------------------------------------
+Private Sub Worksheet_SelectionChange(ByVal Target As Range)
+
+    Dim Area As Range
+
+    ' 範囲選択（列全体など）では何もしない（結合セル1つは対象にする）
+    If Target.Cells.CountLarge > 1 And Not Target.MergeCells Then Exit Sub
+
+    Set Area = Intersect(Target.Cells(1, 1), Me.Range(Me.Cells(FIRST_ROW, COL_INPUT), _
+                                                      Me.Cells(Me.Rows.Count, COL_OUTPUT)))
+    If Area Is Nothing Then Exit Sub
+
+    Call 項目一覧作成(Target.Row, True)
+
+End Sub
+
+'------------------------------------------------------------------
+' 項目一覧作成
+'   RowNo の行の C・D・E で 10・12 を絞り込み、98_ItemList に書き出す
+'   Force：True なら条件が前回と同じでも作り直す
+'------------------------------------------------------------------
+Private Sub 項目一覧作成(ByVal RowNo As Long, ByVal Force As Boolean)
+
+    Dim ProjectID As String
+    Dim TplName As String
+    Dim LocName As String
+    Dim Key As String
+    Dim WS_List As Worksheet
+    Dim InputNames As Object
+    Dim OutputNames As Object
+    Dim ScreenOn As Boolean
+
+    ProjectID = Trim$(CStr(Me.Cells(RowNo, COL_PROJECT).Value))
+    TplName = Trim$(CStr(Me.Cells(RowNo, COL_TEMPLATE).Value))
+    LocName = Trim$(CStr(Me.Cells(RowNo, COL_LOCATION).Value))
+
+    Key = ProjectID & vbTab & TplName & vbTab & LocName
+
+    ' 同じ条件ですでに作ってあれば何もしない（セルを選ぶたびに作り直さない）
+    If Not Force And Key = LastListKey Then
+        If SheetExists(LIST_SHEET) Then Exit Sub
+    End If
+
+    On Error GoTo ERR_HANDLER
+
+    ScreenOn = Application.ScreenUpdating
+    Application.ScreenUpdating = False
+    Application.EnableEvents = False
+
+    '--------------------------------------------------------------
+    ' 10・12 から一覧を集める
+    '   空欄の条件は絞り込まない（3つとも空欄なら全項目名）
+    '--------------------------------------------------------------
+    Set InputNames = CreateObject("Scripting.Dictionary")
+    Set OutputNames = CreateObject("Scripting.Dictionary")
+
+    Call CollectNames(SHEET_INPUT, "list_key", "input_item_name", _
+                      ProjectID, TplName, LocName, InputNames)
+    Call CollectNames(SHEET_OUTPUT, "list_key", "item_name", _
+                      ProjectID, TplName, LocName, OutputNames)
+
+    '--------------------------------------------------------------
+    ' 98_ItemList に書き出す（A列：転記元項目名、B列：転記先項目名）
+    '--------------------------------------------------------------
+    Set WS_List = GetListSheet()
+
+    WS_List.Columns("A:B").ClearContents        ' C・D列（84用）は消さない
+    WS_List.Range("A1").Value = "input_item_name"
+    WS_List.Range("B1").Value = "item_name"
+
+    Call WriteSorted(WS_List, 1, InputNames)
+    Call WriteSorted(WS_List, 2, OutputNames)
+
+    LastListKey = Key
+
+    Application.EnableEvents = True
+    Application.ScreenUpdating = ScreenOn
+
+    Exit Sub
+
+ERR_HANDLER:
+
+    ' イベント・画面更新は必ず元に戻す
+    Application.EnableEvents = True
+    Application.ScreenUpdating = True
+
+    LastListKey = ""
+
+    MsgBox "転記元項目名・転記先項目名の一覧を作れませんでした。" & vbCrLf & _
+           "エラー番号：" & Err.Number & vbCrLf & _
+           "エラー内容：" & Err.Description, _
+           vbExclamation, "項目一覧作成"
+
+End Sub
+
+'------------------------------------------------------------------
+' 10・12 の list_key（project_id|template_name|location_name）で絞り込み、
+' NameHeader 列の値を重複なしで Names に集める
+'   template_name に「|」が含まれても崩れないように、
+'   先頭を project_id、末尾を location_name、その間を template_name とする
+'   list_key が空欄の行（同じ項目の2行目以降）は読み飛ばす
+'------------------------------------------------------------------
+Private Sub CollectNames( _
+    ByVal SheetName As String, _
+    ByVal KeyHeader As String, _
+    ByVal NameHeader As String, _
+    ByVal ProjectID As String, _
+    ByVal TplName As String, _
+    ByVal LocName As String, _
+    ByVal Names As Object)
 
     Dim WS As Worksheet
+    Dim ColKey As Long
+    Dim ColName As Long
     Dim LastRow As Long
+    Dim KeyArr As Variant
+    Dim NameArr As Variant
+    Dim R As Long
+    Dim K As String
+    Dim Nm As String
+    Dim Parts() As String
+    Dim N As Long
+    Dim KeyTpl As String
 
-    Set WS = ThisWorkbook.Worksheets(SHEET_84)
+    Set WS = ThisWorkbook.Worksheets(SheetName)
 
-    ' AB列・AC列を非表示（データが無くても行う）
-    WS.Range(HIDE_COLS).EntireColumn.Hidden = True
+    ColKey = HeaderCol(WS, KeyHeader)
+    ColName = HeaderCol(WS, NameHeader)
 
-    ' AC列3行目以降（M84 が出力した DELETE文）をクリア（値・罫線）
-    With WS.Range(SQL_OUT_COL & FIRST_ROW & ":" & SQL_OUT_COL & WS.Rows.Count)
-        .ClearContents
-        .Borders.LineStyle = xlNone
-    End With
+    If ColKey = 0 Or ColName = 0 Then
+        Err.Raise vbObjectError + 8201, , _
+            SheetName & " に " & KeyHeader & "・" & NameHeader & " の列が見つかりません。"
+    End If
 
-    ' 使用範囲の最終行（非表示の行・列も含めて確実にクリアするため）
+    ' 非表示の列・フィルターで隠れた行も対象にするため、使用範囲の最終行を使う
     With WS.UsedRange
         LastRow = .Row + .Rows.Count - 1
     End With
-    If LastRow < FIRST_ROW Then Exit Sub
+    If LastRow < 2 Then Exit Sub
 
-    ' I～Z列の3行目以降をクリア（値・罫線）
-    With WS.Range(CLEAR_FIRST_COL & FIRST_ROW & ":" & CLEAR_LAST_COL & LastRow)
-        .ClearContents
-        .Borders.LineStyle = xlNone
+    ' 1行だけでも2次元配列で受け取れるように2行目～LastRow+1を読む
+    KeyArr = WS.Range(WS.Cells(2, ColKey), WS.Cells(LastRow + 1, ColKey)).Value
+    NameArr = WS.Range(WS.Cells(2, ColName), WS.Cells(LastRow + 1, ColName)).Value
+
+    For R = 1 To LastRow - 1
+
+        If IsError(KeyArr(R, 1)) Or IsError(NameArr(R, 1)) Then GoTo NEXT_R
+
+        K = CStr(KeyArr(R, 1))
+        Nm = Trim$(CStr(NameArr(R, 1)))
+
+        If K = "" Or Nm = "" Then GoTo NEXT_R
+
+        Parts = Split(K, "|")
+        N = UBound(Parts)
+        If N < 2 Then GoTo NEXT_R
+
+        ' プロジェクトID（空欄なら全プロジェクト）
+        If ProjectID <> "" Then
+            If Parts(0) <> ProjectID Then GoTo NEXT_R
+        End If
+
+        ' テンプレート名（先頭と末尾を除いた部分）
+        If TplName <> "" Then
+            KeyTpl = Mid$(K, Len(Parts(0)) + 2, Len(K) - Len(Parts(0)) - Len(Parts(N)) - 2)
+            If KeyTpl <> TplName Then GoTo NEXT_R
+        End If
+
+        ' 事業所名（末尾）
+        If LocName <> "" Then
+            If Parts(N) <> LocName Then GoTo NEXT_R
+        End If
+
+        If Not Names.Exists(Nm) Then Names.Add Nm, True
+
+NEXT_R:
+    Next R
+
+End Sub
+
+'------------------------------------------------------------------
+' Names を昇順に並べて 98_ItemList の ColNo 列（2行目から）に書く
+'------------------------------------------------------------------
+Private Sub WriteSorted(ByVal WS As Worksheet, ByVal ColNo As Long, ByVal Names As Object)
+
+    Dim Arr As Variant
+    Dim OutArr() As Variant
+    Dim i As Long
+
+    If Names.Count = 0 Then Exit Sub
+
+    Arr = Names.Keys
+
+    Call QuickSort(Arr, LBound(Arr), UBound(Arr))
+
+    ReDim OutArr(1 To Names.Count, 1 To 1)
+
+    For i = 0 To UBound(Arr)
+        OutArr(i + 1, 1) = Arr(i)
+    Next i
+
+    With WS.Range(WS.Cells(2, ColNo), WS.Cells(Names.Count + 1, ColNo))
+        .NumberFormat = "@"             ' 数字だけの項目名が数値に変わらないように
+        .Value = OutArr
     End With
 
 End Sub
+
+'------------------------------------------------------------------
+' 文字列の並べ替え（昇順）
+'------------------------------------------------------------------
+Private Sub QuickSort(Arr As Variant, ByVal Lo As Long, ByVal Hi As Long)
+
+    Dim i As Long
+    Dim j As Long
+    Dim Pivot As String
+    Dim Tmp As Variant
+
+    If Lo >= Hi Then Exit Sub
+
+    i = Lo
+    j = Hi
+    Pivot = Arr((Lo + Hi) \ 2)
+
+    Do While i <= j
+        Do While StrComp(Arr(i), Pivot, vbTextCompare) < 0
+            i = i + 1
+        Loop
+        Do While StrComp(Arr(j), Pivot, vbTextCompare) > 0
+            j = j - 1
+        Loop
+        If i <= j Then
+            Tmp = Arr(i)
+            Arr(i) = Arr(j)
+            Arr(j) = Tmp
+            i = i + 1
+            j = j - 1
+        End If
+    Loop
+
+    If Lo < j Then Call QuickSort(Arr, Lo, j)
+    If i < Hi Then Call QuickSort(Arr, i, Hi)
+
+End Sub
+
+'------------------------------------------------------------------
+' 見出し名（1行目）から列番号を探す（大文字小文字は区別しない）
+'   ※list_key 列は M80 で非表示になっている。End(xlToLeft) は
+'     非表示の列を飛ばしてしまうため、使用範囲（UsedRange）の右端まで探す
+'------------------------------------------------------------------
+Private Function HeaderCol(ByVal WS As Worksheet, ByVal HeaderName As String) As Long
+
+    Dim LastCol As Long
+    Dim C As Long
+
+    HeaderCol = 0
+
+    With WS.UsedRange
+        LastCol = .Column + .Columns.Count - 1
+    End With
+
+    For C = 1 To LastCol
+        If LCase$(Trim$(CStr(WS.Cells(1, C).Value))) = LCase$(HeaderName) Then
+            HeaderCol = C
+            Exit Function
+        End If
+    Next C
+
+End Function
+
+'------------------------------------------------------------------
+' 98_ItemList シートを返す（無ければ最後尾に作って非表示にする）
+'------------------------------------------------------------------
+Private Function GetListSheet() As Worksheet
+
+    Dim WS As Worksheet
+
+    On Error Resume Next
+    Set WS = ThisWorkbook.Worksheets(LIST_SHEET)
+    On Error GoTo 0
+
+    If WS Is Nothing Then
+
+        Set WS = ThisWorkbook.Worksheets.Add( _
+                    After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count))
+        WS.Name = LIST_SHEET
+        WS.Visible = xlSheetHidden
+
+        Me.Activate                     ' シート追加で表示が切り替わるので82に戻す
+
+    End If
+
+    Set GetListSheet = WS
+
+End Function
+
+'------------------------------------------------------------------
+' シートがあるか
+'------------------------------------------------------------------
+Private Function SheetExists(ByVal SheetName As String) As Boolean
+
+    Dim WS As Worksheet
+
+    On Error Resume Next
+    Set WS = ThisWorkbook.Worksheets(SheetName)
+    On Error GoTo 0
+
+    SheetExists = Not WS Is Nothing
+
+End Function
+'=======================================================
 '==================================================================
 ' ここまで
 '==================================================================
