@@ -23,14 +23,16 @@
 '       「1」の削除にマッピングも含まれるので、その行のDELETE文は作らない
 '     ※「1」でS列が空、「2」でP列が空、1文字目が1・2以外の行があれば、
 '       まとめて表示して終了（DBは変更しない）
-'  4. DELETE文作成完了メッセージ・削除するかの確認（今までどおり、初期選択は「いいえ」）
+'  4. DELETE文を AC列3行目以降に出力（AC列は非表示。ボタンを押すたびに前回分はクリア）
+'     DELETE文作成完了メッセージ・削除するかの確認（今までどおり、初期選択は「いいえ」）
 '  5. 「はい」→ 削除前データを 99_DeleteData に xlsx で保存してから削除（今までどおり）
 '       保存に失敗・削除に失敗したら全件ロールバック
 '     結果は MENU の AM16（環境）・AP16（秒）・AS16（件数）に書く（今までどおり）
 '
 '【今までとの違い】
 '  ・A～G列（名前）からIDを探す処理はやめた（絞り込み適用の結果 I～Z列を使う）
-'  ・DELETE文を M列に書き出す処理と、L:M列の非表示はやめた（I～Z列の表と重なるため）
+'  ・DELETE文は AC列3行目以降に書き出し、AC列を非表示にする（M列・L:M列の非表示はやめた）
+'    中身を見るときは、AB列とAD列の見出しを選択して右クリック→「再表示」
 '  ・削除した後も I～Z列の表はそのまま残る。最新の状態を見るときは「絞り込み適用」をもう一度押す
 '
 '==================================================================
@@ -44,6 +46,7 @@ Private Const SHEET_84 As String = "84_転記元項目、マッピング設定�
 Private Const DATA_ROW As Long = 3              ' データの開始行
 Private Const AREA_FIRST_COL As String = "I"    ' 読み込む最初の列
 Private Const AREA_LAST_COL As String = "Z"     ' 読み込む最後の列
+Private Const OUT_COL As String = "AC"          ' DELETE文の出力列（3行目以降・非表示）
 
 ' I列を1列目とした位置
 Private Const P_TARGET As Long = 1              ' I 削除対象
@@ -83,6 +86,7 @@ Sub 削除SQL生成()
     Dim SQLList As Collection
     Dim LabelList As Collection
     Dim SQL As String
+    Dim OutArr() As Variant
 
     Dim DB_DSN As String
     Dim EnvName As String
@@ -141,6 +145,18 @@ Sub 削除SQL生成()
     If Not 本番接続確認(EnvName) Then Exit Sub
 
     Set WS = Worksheets(SHEET_84)
+
+    '==============================================================
+    ' DELETE文の出力列（AC列3行目以降）をクリアして、AC列を非表示
+    '   処理の最初に行うので、途中で終了しても前回のDELETE文は残らない
+    '   ※中身を確認したいときは、AB列とAD列の見出しを選択して右クリック→「再表示」
+    '==============================================================
+    With WS.Range(OUT_COL & DATA_ROW & ":" & OUT_COL & WS.Rows.Count)
+        .ClearContents
+        .Borders.LineStyle = xlNone
+    End With
+
+    WS.Columns(OUT_COL).Hidden = True
 
     '==============================================================
     ' I～Z列の3行目以降を読み込む
@@ -283,6 +299,24 @@ NEXT_2:
         MsgBox "生成されたDELETE文がありません。", vbExclamation, "データ削除"
         Exit Sub
     End If
+
+    '==============================================================
+    ' DELETE文を AC列3行目以降に出力・罫線（文字列として）
+    '==============================================================
+    ReDim OutArr(1 To SQLList.Count, 1 To 1)
+    For i = 1 To SQLList.Count
+        OutArr(i, 1) = SQLList(i)
+    Next i
+
+    With WS.Range(OUT_COL & DATA_ROW).Resize(SQLList.Count, 1)
+        .NumberFormat = "@"
+        .Value = OutArr
+        With .Borders
+            .LineStyle = xlContinuous
+            .Weight = xlThin
+            .Color = RGB(0, 0, 0)
+        End With
+    End With
 
     '==============================================================
     ' 確認（削除は元に戻せないため、既定ボタンは「いいえ」）
