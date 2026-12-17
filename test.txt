@@ -1,36 +1,27 @@
 '==================================================================
-' 82シート（シートモジュール）：98_ItemList の作り直しのタイミング変更
+' 84シート（シートモジュール）：98_ItemList の作り直しのタイミング変更
+'   （82シートと同じ修正）
 '==================================================================
 '
 '【今回の変更】
-'  ・G列・H列のセルを選んだときは、前回と同じ条件でも必ず 98_ItemList を作り直す
-'    （今までは、同じ条件なら作り直さなかったため、マスタ取得（80）で 10・12 を
-'      更新した後などに、古いリストのままになることがあった）
-'  ・C～E列を変えたときに作り直すのは今までどおり
-'  ※Excel には「リストボックスを開く直前」のイベントが無いため、
-'    G列・H列のセルを選んだ時点（▼が表示された時点）で作り直す。
-'    ▼をクリックするとセルが選ばれるので、その時点でリストは最新になる
-'  ・82シートに戻ってきたとき（MENU で80を実行して戻ったときなど）、
-'    選んでいるセルが G列・H列なら作り直す（今回追加）
+'  ・F列・G列のセルを選んだときは、前回と同じ条件でも必ず 98_ItemList（C・D列）を作り直す
+'  ・84シートに戻ってきたとき（MENU で80を実行して戻ったときなど）、
+'    選んでいるセルが F列・G列なら作り直す
 '    ※同じセルを選んだまま戻ると、セルの選び直しが起きないため、今まで作り直されなかった
-'  ※82シートを開いたまま、すでに選んでいるセルの▼を開き直した場合は作り直されない。
+'  ・C～E列を変えたときに作り直すのは今までどおり
+'  ※84シートを開いたまま、すでに選んでいるセルの▼を開き直した場合は作り直されない。
 '    その場合は、いったん別のセルを選んでから選び直す
 '
 '【手順】
-'  1. Alt＋F11 で VBE を開き、左の一覧で 82シートのシートモジュール
-'     （「Sheet13 (82_…)」のように 82 のシート名が付いたもの）をダブルクリック
+'  1. Alt＋F11 で VBE を開き、左の一覧で 84シートのシートモジュール
+'     （「Sheet15 (84_…)」のように 84 のシート名が付いたもの）をダブルクリック
 '  2. 中身を全部消して、この下の「ここから」～「ここまで」を貼り付けて保存
-'     ※標準モジュールには貼らないこと（シートのイベントが動かない）
-'  3. G列またはH列のセルを選んで、▼のリストが C～E列の条件どおりになることを確認
-'
-'【リストが更新されないとき】
-'  ・他のマクロがエラーで止まり、イベントが止まったままのことがある。
-'    VBE の「イミディエイト」ウィンドウ（Ctrl＋G）で
-'      Application.EnableEvents = True
-'    と入力して Enter を押すと戻る（Excel を開き直しても戻る）
+'     ※標準モジュール（M84・M85・M86）には貼らないこと
+'  3. F列のセルを選んだまま MENU で80を実行 → 84シートに戻って F列の▼を開き、
+'     最新のリストになっていることを確認
 '
 '==================================================================
-' ここから（82シートのシートモジュールに貼り付け）
+' ここから（84シートのシートモジュールに貼り付け）
 '==================================================================
 Option Explicit
 
@@ -38,12 +29,12 @@ Private Const LIST_SHEET As String = "98_ItemList"
 Private Const SHEET_INPUT As String = "10_転記元項目マスタ"
 Private Const SHEET_OUTPUT As String = "12_転記先項目マスタ"
 
-Private Const FIRST_ROW As Long = 2             ' 82シートのデータ開始行
+Private Const FIRST_ROW As Long = 3             ' 84シートのデータ開始行
 Private Const COL_PROJECT As Long = 3           ' C プロジェクトID
 Private Const COL_TEMPLATE As Long = 4          ' D テンプレート名
 Private Const COL_LOCATION As Long = 5          ' E 事業所名
-Private Const COL_INPUT As Long = 7             ' G 転記元項目名
-Private Const COL_OUTPUT As Long = 8            ' H 転記先項目名
+Private Const COL_INPUT As Long = 6             ' F 転記元項目名
+Private Const COL_OUTPUT As Long = 7            ' G 転記先項目名
 
 Private LastListKey As String                   ' 前回一覧を作った条件（同じなら作り直さない）
 
@@ -64,7 +55,7 @@ Private Sub Worksheet_Change(ByVal Target As Range)
 End Sub
 
 '------------------------------------------------------------------
-' G列・H列のセルを選んだとき → その行の条件で一覧を必ず作り直す
+' F列・G列のセルを選んだとき → その行の条件で一覧を必ず作り直す
 '   Excel には「リストを開く直前」のイベントが無いため、
 '   セルを選んだ時点（▼が出た時点）で作り直す
 '   前回と同じ条件でも作り直す（10・12 をマスタ取得で更新した後や、
@@ -86,7 +77,7 @@ Private Sub Worksheet_SelectionChange(ByVal Target As Range)
 End Sub
 
 '------------------------------------------------------------------
-' 82シートに戻ってきたとき → 選んでいるセルが G列・H列なら一覧を作り直す
+' 84シートに戻ってきたとき → 選んでいるセルが F列・G列なら一覧を作り直す
 '   MENU で80（マスタ取得）を実行して戻ってきた場合など、
 '   同じセルを選んだままだとセルの選び直し（SelectionChange）が起きず、
 '   古いリストのままになるため
@@ -155,16 +146,16 @@ Private Sub 項目一覧作成(ByVal RowNo As Long, ByVal Force As Boolean)
                       ProjectID, TplName, LocName, OutputNames)
 
     '--------------------------------------------------------------
-    ' 98_ItemList に書き出す（A列：転記元項目名、B列：転記先項目名）
+    ' 98_ItemList に書き出す（C列：転記元項目名、D列：転記先項目名）
     '--------------------------------------------------------------
     Set WS_List = GetListSheet()
 
-    WS_List.Columns("A:B").ClearContents        ' C・D列（84用）は消さない
-    WS_List.Range("A1").Value = "input_item_name"
-    WS_List.Range("B1").Value = "item_name"
+    WS_List.Columns("C:D").ClearContents        ' A・B列（82用）は消さない
+    WS_List.Range("C1").Value = "input_item_name"
+    WS_List.Range("D1").Value = "item_name"
 
-    Call WriteSorted(WS_List, 1, InputNames)
-    Call WriteSorted(WS_List, 2, OutputNames)
+    Call WriteSorted(WS_List, 3, InputNames)
+    Call WriteSorted(WS_List, 4, OutputNames)
 
     LastListKey = Key
 
@@ -223,7 +214,7 @@ Private Sub CollectNames( _
     ColName = HeaderCol(WS, NameHeader)
 
     If ColKey = 0 Or ColName = 0 Then
-        Err.Raise vbObjectError + 8201, , _
+        Err.Raise vbObjectError + 8401, , _
             SheetName & " に " & KeyHeader & "・" & NameHeader & " の列が見つかりません。"
     End If
 
@@ -381,7 +372,7 @@ Private Function GetListSheet() As Worksheet
         WS.Name = LIST_SHEET
         WS.Visible = xlSheetHidden
 
-        Me.Activate                     ' シート追加で表示が切り替わるので82に戻す
+        Me.Activate                     ' シート追加で表示が切り替わるので84に戻す
 
     End If
 
@@ -403,7 +394,7 @@ Private Function SheetExists(ByVal SheetName As String) As Boolean
     SheetExists = Not WS Is Nothing
 
 End Function
-'=======================================================
+
 '==================================================================
 ' ここまで
 '==================================================================
