@@ -10,7 +10,10 @@
 '  ※Excel には「リストボックスを開く直前」のイベントが無いため、
 '    G列・H列のセルを選んだ時点（▼が表示された時点）で作り直す。
 '    ▼をクリックするとセルが選ばれるので、その時点でリストは最新になる
-'  ※すでに選んでいるセルの▼を開き直した場合は、選び直しが起きないため作り直されない。
+'  ・82シートに戻ってきたとき（MENU で80を実行して戻ったときなど）、
+'    選んでいるセルが G列・H列なら作り直す（今回追加）
+'    ※同じセルを選んだまま戻ると、セルの選び直しが起きないため、今まで作り直されなかった
+'  ※82シートを開いたまま、すでに選んでいるセルの▼を開き直した場合は作り直されない。
 '    その場合は、いったん別のセルを選んでから選び直す
 '
 '【手順】
@@ -79,6 +82,30 @@ Private Sub Worksheet_SelectionChange(ByVal Target As Range)
     If Area Is Nothing Then Exit Sub
 
     Call 項目一覧作成(Target.Row, True)
+
+End Sub
+
+'------------------------------------------------------------------
+' 82シートに戻ってきたとき → 選んでいるセルが G列・H列なら一覧を作り直す
+'   MENU で80（マスタ取得）を実行して戻ってきた場合など、
+'   同じセルを選んだままだとセルの選び直し（SelectionChange）が起きず、
+'   古いリストのままになるため
+'------------------------------------------------------------------
+Private Sub Worksheet_Activate()
+
+    Dim Cell As Range
+
+    On Error Resume Next
+    Set Cell = Application.ActiveCell
+    On Error GoTo 0
+
+    If Cell Is Nothing Then Exit Sub
+    If Not Cell.Parent Is Me Then Exit Sub
+
+    If Cell.Row < FIRST_ROW Then Exit Sub
+    If Cell.Column < COL_INPUT Or Cell.Column > COL_OUTPUT Then Exit Sub
+
+    Call 項目一覧作成(Cell.Row, True)
 
 End Sub
 
