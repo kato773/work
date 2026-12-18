@@ -1,155 +1,475 @@
 '==================================================================
-' 10_比較結果確認 シートモジュール
-'   E列（新転記先項目名）を選んだ・入力したら、その項目名を新Excel調査票の A列から探し、
-'   F列（新転記先座標）に「D」＋見つかった行 を書く
+' 新旧比較ツール「81_新Excel調査票差し替え実行」ボタン（標準モジュール M81_新Excel調査票差し替え）
+'   10_比較結果確認の D列（処理分類）をもとに、転記先項目マスタ
+'   （sihon_egdata_pg_table_postingfield）の INSERT／UPDATE／DELETE 文を作り、
+'   対象行の H列に書く
+'   ※今回は SQL を作るだけ。DBには接続せず、実行もしない（④SQL実行は次の段階で追加）
 '==================================================================
 '
-'【動き】
-'  ・E列（2行目以降）が変わったときに動く（リストから選ぶ・手で入力・貼り付け・削除）
-'  ・新Excel調査票の A列（4行目以降）から、E列と同じ項目名を探す
-'      比べ方は 80_新旧比較ボタン（M80）と同じ
-'      （スペース・改行を取り除き、英数字・記号の全角を半角に揃えてから完全一致）
-'      同じ項目名が複数あるときは、いちばん上の行を使う
-'  ・見つかった → F列に「D」＋行（例：D15）を書く（文字列として）
-'  ・見つからない → F列を空にして、見つからなかった項目名をメッセージで出す
-'  ・E列を消した → F列も空にする
-'  ※80_新旧比較ボタンが E列に書いたときも動くが、同じ値が入るだけなので問題ない
+'【今回の変更】
+'  ・追加（INSERT）を、PJ・TP・LO ごとに必ず12レコード（年度の4月～翌年3月）作る形に変更
+'    （今までは既存レコードがある月だけをコピーしていた）
+'  ・output_coordinate を、F列の座標を起点に月ごとに列をずらして設定（行はそのまま）
+'      4月・10月 D4、5月・11月 E4、6月・12月 F4、7月・1月 G4、8月・2月 H4、9月・3月 I4（F列が D4 のとき）
+'  ・6項目（output_file_no ～ domestic_foreign）は PJ・TP・LO で絞った既存レコードからコピー（月は問わない）
+'  ・「追加」の F列が「D4」のようなセル番地でないときは入力エラー
+'  ・M81_新Excel調査票差し替え の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
-'  1. Alt＋F11 で VBE を開く
-'  2. 左の「プロジェクト」ウィンドウで「10_比較結果確認」のシート（Sheet○(10_比較結果確認)）を
-'     ダブルクリック（標準モジュールではなく、シートのコード画面に貼る）
-'  3. 既にコードがある場合は、Worksheet_Change が重ならないか確認する
-'     （無ければ、この下の「ここから」～「ここまで」をそのまま貼り付け）
-'     ※コード画面の先頭に既に「Option Explicit」がある場合は、貼り付けた側の
-'       「Option Explicit」を1行消す（2つあるとエラーになる）
-'  4. 保存（.xlsm のまま）
-'  5. 10_比較結果確認の E列でリストから項目を選び、F列に「D＋行」が入ることを確認
+'  手順1　標準モジュールを追加してコードを貼り付ける
+'    1. Alt＋F11 で VBE を開く
+'    2. 左の「プロジェクト」ウィンドウでブック（VBAProject）を右クリック
+'       →「挿入」→「標準モジュール」
+'    3. 追加されたモジュールのプロパティ（F4）で「(オブジェクト名)」を
+'       「M81_新Excel調査票差し替え」に変更（名前は任意。他と重ならなければ良い）
+'    4. この下の「ここから」～「ここまで」を貼り付けて保存（.xlsm のまま）
+'       ※コード画面の先頭に既に「Option Explicit」がある場合は、貼り付けた側の
+'         「Option Explicit」を1行消す（2つあるとエラーになる）
+'
+'  手順2　ボタンにマクロを登録する
+'    ・「81_新Excel調査票差し替え実行」ボタンを右クリック →「マクロの登録」で
+'      「新Excel調査票差し替え実行」を選んで「OK」
+'
+'  手順3　動作確認
+'    ・先に 80_新旧比較ボタンを押して、91～94 シートと 10_比較結果確認を最新にしておく
+'    ・10_比較結果確認の D列（処理分類）に「追加」「変更」「削除」を入れてボタンを押す
+'      → 対象行の H列に SQL が入る
+'
+'【動き】
+'  1. 80_比較設定の A2 年度・B2 上期下期・C2 プロジェクトID・D2 テンプレート名をチェック
+'     （A2・B2・D2 は必須。C2 プロジェクトIDは任意）
+'     ・対象プロジェクト：C2 があれば C2 だけ。C2 が空欄なら、91_ProjectM で年度・上期下期が
+'       一致し（list_key が「年度|上期下期|」で始まる）、93_TemplateID に D2 のテンプレートがある
+'       プロジェクトすべて
+'     ・93_TemplateID で 対象プロジェクト＋D2 から template_id を引く
+'     ・92_LocationID で 対象プロジェクトの location_id をすべて取る
+'     ・94_outputItemID の A2 から転記先項目IDの最大値を取る
+'  2. 入力チェック（10_比較結果確認の2行目以降。D列が空欄の行は対象外）
+'       D「追加」：E列（新転記先項目名）・F列（新転記先座標）が空欄、F列が「D4」のようなセル番地でなければエラー
+'       D「変更」：A列（転記先項目名）・E列（新転記先項目名）が空欄ならエラー
+'       D「削除」：A列（転記先項目名）が空欄ならエラー
+'       D がそれ以外の文字ならエラー
+'     エラーがあれば、全部まとめて表示して終了（H列は変えない）
+'  3. 「削除」の行があれば、削除する項目名の一覧を出して確認（初期選択は「いいえ」）
+'     「いいえ」なら終了（H列は変えない）
+'  4. H列の2行目以降をクリアし、対象行の H列に SQL を書く
+'     変更・削除は years を条件にしない。追加は 80_比較設定の年度の4月～翌年3月の12か月分を作る
+'     ・変更（UPDATE）：
+'         条件 (project_id, template_id)＝対象プロジェクトとそのテンプレート、item_name＝A列（years は指定しない。全事業所・全月）
+'         item_name を E列にする。F列が入っていれば output_coordinate も F列にする
+'     ・削除（DELETE）：2文を改行でつないで書く（①→②の順に実行する）
+'         ① マッピング（sihon_egdata_pg_table_mapping）を行ごと削除
+'            条件 (project_id, template_id)＝対象プロジェクトとそのテンプレート、
+'                 output_item_id1～10 のどれかが、②で削除する転記先項目の ID と一致
+'                 （ID は転記先項目マスタから SQL の中で引く）
+'            ※1行に他の転記先項目も入っているマッピングも、行ごと削除される
+'         ② 転記先項目マスタを削除
+'            条件 (project_id, template_id)＝対象プロジェクトとそのテンプレート、item_name＝A列（years は指定しない。全事業所・全月）
+'     ・追加（INSERT）：
+'         対象の PJ（①）・TP（②）・LO（③ 92_LocationID の全事業所）ごとに 12レコード 登録する
+'         project_id・template_id・location_id：①②③
+'         output_file_no ～ domestic_foreign の6項目：①②③で絞った既存レコード
+'           （output_item_id が一番小さいもの。月は問わない）と同じ値をコピー
+'         output_item_id：94_outputItemID A2 の最大値＋1 から、1レコードずつ＋1
+'           （PJ → LO → years の順。次の「追加」行は 事業所数×12 だけ先の番号から振る）
+'         item_name：E列
+'         years：80_比較設定の年度の4月～翌年3月の12か月（「2026」→ 2026/04 … 2027/03）
+'         output_coordinate：F列の座標を起点に、行はそのまま、列を月ごとにずらす
+'           4月・10月 ＋0列、5月・11月 ＋1、6月・12月 ＋2、7月・1月 ＋3、8月・2月 ＋4、9月・3月 ＋5
+'           例）F列 D4 → 4月 D4、5月 E4、6月 F4、7月 G4、8月 H4、9月 I4、
+'                         10月 D4、11月 E4、12月 F4、1月 G4、2月 H4、3月 I4
+'         ※①②③で既存レコードが1件も無い事業所は登録されない（その分の ID は欠番）
+'         ※years は「2026/04」の形の文字で登録する
+'  5. 作った件数と、使う転記先項目IDの範囲を表示
+'
+'【注意】
+'  ・SQL を作るだけで、DBは変更しない（実行は次の段階で追加する）
+'  ・80ボタンを押したあとに 80_比較設定の A2～D2 を変えた場合は、80ボタンを押し直してから使う
+'  ・削除では、その転記先項目を参照しているマッピング（output_item_id1～10）も行ごと削除する
+'    実行時は①マッピング → ②転記先項目マスタ の順で、同じトランザクションにすること
 '==================================================================
-' ここから（10_比較結果確認 のシートモジュールに貼り付け）
+' ここから（標準モジュール M81_新Excel調査票差し替え に貼り付け）
 '==================================================================
 Option Explicit
 
-Private Const SHEET_NEW As String = "新Excel調査票"
-Private Const NEW_FIRST_ROW As Long = 4         ' 新Excel調査票の項目名の開始行（A列）
-Private Const FIRST_ROW As Long = 2             ' このシートのデータ開始行
-Private Const COL_NEW_NAME As Long = 5          ' E 新転記先項目名
-Private Const COL_NEW_COORD As Long = 6         ' F 新転記先座標
-Private Const COORD_COL_LETTER As String = "D"  ' 新転記先座標の列名（「D」＋行）
+Private Const SHEET_SETTING As String = "80_比較設定"
+Private Const SHEET_RESULT As String = "10_比較結果確認"
+Private Const SHEET_PROJECT As String = "91_ProjectM"
+Private Const SHEET_LOCATION As String = "92_LocationID"
+Private Const SHEET_TEMPLATE As String = "93_TemplateID"
+Private Const SHEET_OUTPUT_ID As String = "94_outputItemID"
 
-Private Sub Worksheet_Change(ByVal Target As Range)
+Private Const TBL_POSTING As String = "sihon_egdata_pg_table_postingfield"
+Private Const TBL_MAPPING As String = "sihon_egdata_pg_table_mapping"
 
-    Dim Rng As Range
-    Dim Cell As Range
-    Dim WS_New As Worksheet
-    Dim SH As Worksheet
-    Dim Dict As Object
-    Dim NewData As Variant
+' マッピングの転記先項目IDの列（削除する項目の ID がどれかに入っていれば、マッピングを行ごと削除）
+Private Const MAPPING_OUTPUT_COLS As String = _
+    "m.output_item_id1, m.output_item_id2, m.output_item_id3, m.output_item_id4, m.output_item_id5, " & _
+    "m.output_item_id6, m.output_item_id7, m.output_item_id8, m.output_item_id9, m.output_item_id10"
+
+' 10_比較結果確認の列
+Private Const RESULT_FIRST_ROW As Long = 2
+Private Const C_NAME As Long = 1            ' A 転記先項目名
+Private Const C_COORD As Long = 2           ' B 転記先座標
+Private Const C_JUDGE As Long = 3           ' C 一次判定
+Private Const C_KIND As Long = 4            ' D 処理分類
+Private Const C_NEW_NAME As Long = 5        ' E 新転記先項目名
+Private Const C_NEW_COORD As Long = 6       ' F 新転記先座標
+Private Const SQL_COL As String = "H"       ' SQL を書く列
+
+' 処理分類
+Private Const KIND_ADD As String = "追加"
+Private Const KIND_CHANGE As String = "変更"
+Private Const KIND_DELETE As String = "削除"
+
+
+' INSERT でコピーする列（output_item_id・item_name・years・output_coordinate 以外）
+Private Const COPY_COLS As String = "project_id, template_id, location_id, output_file_no, " & _
+    "output_determination_flg, output_display_name, output_file_name, output_file_path, domestic_foreign"
+Private Const S_COPY_COLS As String = "s.project_id, s.template_id, s.location_id, s.output_file_no, " & _
+    "s.output_determination_flg, s.output_display_name, s.output_file_name, s.output_file_path, s.domestic_foreign"
+
+' 転記先座標の列のずらし方（4月～3月の順）。上期 4～9月・下期 10～3月で同じ列を使う
+'   例）F列が D4 → 4月 D4、5月 E4 … 9月 I4、10月 D4、11月 E4 … 3月 I4
+Private Const MONTH_COL_OFFSETS As String = "0,1,2,3,4,5,0,1,2,3,4,5"
+
+Public Sub 新Excel調査票差し替え実行()
+
+    Dim WS_Set As Worksheet
+    Dim WS_Res As Worksheet
+    Dim ErrMsg As String
+    Dim InYear As String
+    Dim InHalf As String
+    Dim InProject As String
+    Dim InTemplate As String
+    Dim TemplateID As String
+    Dim ProjectIDs As Variant           ' 対象プロジェクトIDの配列
+    Dim PID As Variant
+    Dim ProjectCount As Long
+    Dim ProjectLabel As String          ' メッセージ用
+    Dim ProjTplList As String           ' ('PJ…', 'TP…'), …
+    Dim ProjLocList As String           ' ('PJ…', 'LO…'), …
+    Dim LocList As String
+    Dim LocCount As Long
+    Dim LocationCount As Long           ' 事業所の合計（プロジェクト×事業所）
+    Dim CoordCol As Long                ' F列の座標の列番号（入力チェック用）
+    Dim CoordRow As Long                ' F列の座標の行番号（入力チェック用）
+    Dim MaxID As String
+    Dim IdPrefix As String
+    Dim IdDigits As Long
+    Dim IdNumber As Variant             ' Decimal（桁あふれしないように）
+    Dim FirstID As String
+    Dim LastID As String
     Dim LastRow As Long
+    Dim Data As Variant
+    Dim OutArr() As Variant
     Dim R As Long
-    Dim Key As String
-    Dim NameText As String
-    Dim NotFound As String
-    Dim NotFoundCount As Long
+    Dim RowNo As Long
+    Dim Kind As String
+    Dim OldName As String
+    Dim NewName As String
+    Dim NewCoord As String
+    Dim DeleteList As String
+    Dim DeleteCount As Long
+    Dim AddCount As Long
+    Dim ChangeCount As Long
+    Dim SQL As String
+    Dim CondPT As String
+    Dim Ans As VbMsgBoxResult
     Dim ErrNo As Long
     Dim ErrDesc As String
 
-    '--------------------------------------------------------------
-    ' E列の2行目以降が変わったときだけ動く
-    '--------------------------------------------------------------
-    Set Rng = Intersect(Target, Me.Columns(COL_NEW_NAME))
-    If Rng Is Nothing Then Exit Sub
-    Set Rng = Intersect(Rng, Me.Range(Me.Rows(FIRST_ROW), Me.Rows(Me.Rows.Count)))
-    If Rng Is Nothing Then Exit Sub
-    ' 列全体を消したときなどに 100万行を回らないよう、使用範囲に絞る
-    Set Rng = Intersect(Rng, Me.UsedRange)
-    If Rng Is Nothing Then Exit Sub
-
     On Error GoTo ERR_HANDLER
 
-    '--------------------------------------------------------------
-    ' 新Excel調査票（無ければメッセージを出して終了）
-    '--------------------------------------------------------------
-    For Each SH In ThisWorkbook.Worksheets
-        If SH.Name = SHEET_NEW Then
-            Set WS_New = SH
-            Exit For
-        End If
-    Next SH
-
-    If WS_New Is Nothing Then
-        MsgBox "「" & SHEET_NEW & "」シートが見つからないため、新転記先座標を設定できません。", _
-               vbExclamation, "新転記先座標"
+    '==============================================================
+    ' 使うシートがあるか確認
+    '==============================================================
+    ErrMsg = シート不足一覧(Array(SHEET_SETTING, SHEET_RESULT, SHEET_PROJECT, SHEET_LOCATION, SHEET_TEMPLATE, SHEET_OUTPUT_ID))
+    If ErrMsg <> "" Then
+        MsgBox "次のシートが見つかりません。" & vbCrLf & _
+               "シート名（前後の空白・全角半角も含む）を確認してください。" & vbCrLf & vbCrLf & _
+               ErrMsg, vbExclamation, "シートエラー"
         Exit Sub
     End If
 
-    '--------------------------------------------------------------
-    ' 新Excel調査票 A列（4行目以降）：項目名 → 最初の行 の辞書
-    '--------------------------------------------------------------
-    Set Dict = CreateObject("Scripting.Dictionary")
-    Dict.CompareMode = 0        ' 大文字・小文字を区別（完全一致）
+    Set WS_Set = ThisWorkbook.Worksheets(SHEET_SETTING)
+    Set WS_Res = ThisWorkbook.Worksheets(SHEET_RESULT)
 
-    With WS_New.UsedRange
-        LastRow = .Row + .Rows.Count - 1
-    End With
+    '==============================================================
+    ' 80_比較設定 A2～D2（年度・上期下期・テンプレート名は必須。プロジェクトIDは任意）
+    '==============================================================
+    InYear = Replace(StrConv(CellText(WS_Set.Range("A2")), vbNarrow), "年度", "")
+    InYear = Left$(Trim$(InYear), 4)
+    InHalf = CellText(WS_Set.Range("B2"))
+    InProject = CellText(WS_Set.Range("C2"))
+    InTemplate = CellText(WS_Set.Range("D2"))
 
-    If LastRow >= NEW_FIRST_ROW Then
-        If LastRow = NEW_FIRST_ROW Then
-            ReDim NewData(1 To 1, 1 To 1)
-            NewData(1, 1) = WS_New.Cells(NEW_FIRST_ROW, 1).Value
+    If InYear = "" Then
+        ErrMsg = ErrMsg & "・80_比較設定 A2 年度が未入力です。" & vbCrLf
+    ElseIf Not InYear Like "####" Then
+        ErrMsg = ErrMsg & "・80_比較設定 A2 年度は「2026」のように4桁の数字で入力してください。" & vbCrLf
+    End If
+    If InHalf <> "上期" And InHalf <> "下期" Then
+        ErrMsg = ErrMsg & "・80_比較設定 B2 上期下期は「上期」か「下期」を選んでください。" & vbCrLf
+    End If
+    If InTemplate = "" Then
+        ErrMsg = ErrMsg & "・80_比較設定 D2 テンプレート名が未入力です。" & vbCrLf
+    End If
+
+    If ErrMsg <> "" Then
+        MsgBox "比較条件に誤りがあります。" & vbCrLf & vbCrLf & ErrMsg, vbExclamation, "入力エラー"
+        GoTo FINALLY
+    End If
+
+    '==============================================================
+    ' 対象プロジェクト
+    '   C2 あり：C2 のプロジェクトだけ
+    '   C2 なし：91_ProjectM で年度（A2）・上期下期（B2）が一致するプロジェクトのうち、
+    '            93_TemplateID にテンプレート名（D2）があるものすべて
+    '==============================================================
+    If InProject <> "" Then
+        ProjectIDs = Array(InProject)
+    Else
+        ProjectIDs = 対象プロジェクト一覧(ThisWorkbook.Worksheets(SHEET_PROJECT), InYear, InHalf)
+    End If
+
+    '==============================================================
+    ' プロジェクトごとに 93：template_id　92：location_id を引く
+    '   ProjTplList：('PJ…', 'TP…'), …（SQL の (project_id, template_id) in 用）
+    '   ProjLocList：('PJ…', 'LO…'), …（SQL の (project_id, location_id) in 用）
+    '==============================================================
+    For Each PID In ProjectIDs
+
+        TemplateID = テンプレートID取得(ThisWorkbook.Worksheets(SHEET_TEMPLATE), CStr(PID), InTemplate)
+
+        If TemplateID = "" Then
+            ' C2 を指定したときだけエラー（C2 なしのときは、そのテンプレートが無いプロジェクトは対象外）
+            If InProject <> "" Then
+                ErrMsg = ErrMsg & "・93_TemplateID に、プロジェクトID「" & PID & "」・テンプレート名「" & _
+                         InTemplate & "」の行がありません。" & vbCrLf
+            End If
         Else
-            NewData = WS_New.Range(WS_New.Cells(NEW_FIRST_ROW, 1), WS_New.Cells(LastRow, 1)).Value
+            LocList = 事業所一覧(ThisWorkbook.Worksheets(SHEET_LOCATION), CStr(PID), LocCount)
+            If LocCount = 0 Then
+                ErrMsg = ErrMsg & "・92_LocationID に、プロジェクトID「" & PID & "」の事業所がありません。" & vbCrLf
+            Else
+                If ProjTplList <> "" Then ProjTplList = ProjTplList & ", "
+                ProjTplList = ProjTplList & "(" & Q(CStr(PID)) & ", " & Q(TemplateID) & ")"
+                If ProjLocList <> "" Then ProjLocList = ProjLocList & ", "
+                ProjLocList = ProjLocList & LocList
+                LocationCount = LocationCount + LocCount
+                ProjectCount = ProjectCount + 1
+                If ProjectLabel <> "" Then ProjectLabel = ProjectLabel & ", "
+                ProjectLabel = ProjectLabel & PID
+            End If
         End If
 
-        For R = 1 To UBound(NewData, 1)
-            If Not IsError(NewData(R, 1)) Then
-                Key = 比較用項目名(CStr(NewData(R, 1)))
-                If Key <> "" Then
-                    If Not Dict.Exists(Key) Then Dict.Add Key, NEW_FIRST_ROW + R - 1
-                End If
-            End If
+    Next PID
+
+    If ErrMsg = "" And ProjectCount = 0 Then
+        ErrMsg = ErrMsg & "・91_ProjectM・93_TemplateID に、年度「" & InYear & "」・上期下期「" & InHalf & _
+                 "」・テンプレート名「" & InTemplate & "」に当てはまるプロジェクトがありません。" & vbCrLf
+    End If
+
+    If InProject = "" Then ProjectLabel = "（指定なし）→ " & ProjectLabel
+
+    MaxID = CellText(ThisWorkbook.Worksheets(SHEET_OUTPUT_ID).Range("A2"))
+    If Not 転記先項目ID分解(MaxID, IdPrefix, IdDigits, IdNumber) Then
+        ErrMsg = ErrMsg & "・94_outputItemID の A2 の値「" & MaxID & "」から転記先項目IDを読み取れません。" & vbCrLf
+    End If
+
+    If ErrMsg <> "" Then
+        MsgBox "参照シートの内容に誤りがあります。" & vbCrLf & _
+               "80_新旧比較ボタンを押して、参照シートを最新にしてください。" & vbCrLf & vbCrLf & ErrMsg, _
+               vbExclamation, "入力エラー"
+        GoTo FINALLY
+    End If
+
+
+    '==============================================================
+    ' 10_比較結果確認の読み込み（A～F列）
+    '==============================================================
+    With WS_Res.UsedRange
+        LastRow = .Row + .Rows.Count - 1
+    End With
+    If LastRow < RESULT_FIRST_ROW Then
+        MsgBox "10_比較結果確認にデータがありません。", vbExclamation, "確認"
+        GoTo FINALLY
+    End If
+
+    If LastRow = RESULT_FIRST_ROW Then
+        ReDim Data(1 To 1, 1 To C_NEW_COORD)
+        For R = 1 To C_NEW_COORD
+            Data(1, R) = WS_Res.Cells(RESULT_FIRST_ROW, R).Value
         Next R
+    Else
+        Data = WS_Res.Range(WS_Res.Cells(RESULT_FIRST_ROW, 1), WS_Res.Cells(LastRow, C_NEW_COORD)).Value
     End If
 
-    '--------------------------------------------------------------
-    ' F列に「D」＋行 を書く（自分の書き込みで Change が動かないように止める）
-    '--------------------------------------------------------------
-    Application.EnableEvents = False
+    '==============================================================
+    ' ① 入力チェック
+    '==============================================================
+    For R = 1 To UBound(Data, 1)
 
-    For Each Cell In Rng.Cells
+        RowNo = RESULT_FIRST_ROW + R - 1
+        Kind = ValText(Data(R, C_KIND))
+        OldName = ValText(Data(R, C_NAME))
+        NewName = ValText(Data(R, C_NEW_NAME))
+        NewCoord = ValText(Data(R, C_NEW_COORD))
 
-        NameText = ""
-        If Not IsError(Cell.Value) Then NameText = Trim$(CStr(Cell.Value))
-
-        With Me.Cells(Cell.Row, COL_NEW_COORD)
-            If NameText = "" Then
-                .ClearContents
-            Else
-                Key = 比較用項目名(NameText)
-                If Dict.Exists(Key) Then
-                    .NumberFormat = "@"
-                    .Value = COORD_COL_LETTER & Dict(Key)
-                Else
-                    .ClearContents
-                    NotFoundCount = NotFoundCount + 1
-                    If NotFoundCount <= 20 Then
-                        NotFound = NotFound & "・" & Cell.Row & "行目：" & NameText & vbCrLf
-                    End If
+        Select Case Kind
+            Case ""
+                ' 対象外
+            Case KIND_ADD
+                If NewName = "" Then ErrMsg = ErrMsg & "・" & RowNo & "行目：「追加」ですが、E列 新転記先項目名が空欄です。" & vbCrLf
+                If NewCoord = "" Then
+                    ErrMsg = ErrMsg & "・" & RowNo & "行目：「追加」ですが、F列 新転記先座標が空欄です。" & vbCrLf
+                ElseIf 座標分解(NewCoord, CoordCol, CoordRow) = False Then
+                    ErrMsg = ErrMsg & "・" & RowNo & "行目：F列 新転記先座標「" & NewCoord & _
+                             "」は「D4」のようなセル番地で入力してください。" & vbCrLf
                 End If
-            End If
-        End With
+                AddCount = AddCount + 1
+            Case KIND_CHANGE
+                If OldName = "" Then ErrMsg = ErrMsg & "・" & RowNo & "行目：「変更」ですが、A列 転記先項目名が空欄です。" & vbCrLf
+                If NewName = "" Then ErrMsg = ErrMsg & "・" & RowNo & "行目：「変更」ですが、E列 新転記先項目名が空欄です。" & vbCrLf
+                ChangeCount = ChangeCount + 1
+            Case KIND_DELETE
+                If OldName = "" Then
+                    ErrMsg = ErrMsg & "・" & RowNo & "行目：「削除」ですが、A列 転記先項目名が空欄です。" & vbCrLf
+                Else
+                    DeleteList = DeleteList & "・" & RowNo & "行目：" & OldName & vbCrLf
+                End If
+                DeleteCount = DeleteCount + 1
+            Case Else
+                ErrMsg = ErrMsg & "・" & RowNo & "行目：D列 処理分類「" & Kind & "」は使えません（追加／変更／削除）。" & vbCrLf
+        End Select
 
-    Next Cell
+    Next R
 
-    Application.EnableEvents = True
-
-    If NotFoundCount > 0 Then
-        If NotFoundCount > 20 Then NotFound = NotFound & "　ほか " & (NotFoundCount - 20) & "件" & vbCrLf
-        MsgBox "次の新転記先項目名が「" & SHEET_NEW & "」の A列（" & NEW_FIRST_ROW & _
-               "行目以降）に見つからないため、新転記先座標（F列）を空にしました。" & vbCrLf & vbCrLf & _
-               NotFound, vbExclamation, "新転記先座標"
+    If ErrMsg <> "" Then
+        MsgBox "10_比較結果確認の入力に誤りがあります。" & vbCrLf & vbCrLf & ErrMsg, _
+               vbExclamation, "入力エラー"
+        GoTo FINALLY
     End If
 
+    If AddCount + ChangeCount + DeleteCount = 0 Then
+        MsgBox "D列 処理分類に「追加」「変更」「削除」の行がありません。", vbExclamation, "確認"
+        GoTo FINALLY
+    End If
+
+    '==============================================================
+    ' ② 削除確認（初期選択は「いいえ」）
+    '==============================================================
+    If DeleteCount > 0 Then
+        Ans = MsgBox("次の転記先項目と、その項目を使っているマッピング（行ごと）を削除します。宜しいですか？" & vbCrLf & _
+                     "（プロジェクトID：" & ProjectLabel & vbCrLf & "　テンプレート名：" & InTemplate & vbCrLf & _
+                     "　全事業所・全月の行が対象）" & vbCrLf & vbCrLf & _
+                     DeleteList, _
+                     vbYesNo + vbQuestion + vbDefaultButton2, "削除確認")
+        If Ans <> vbYes Then GoTo FINALLY
+    End If
+
+    '==============================================================
+    ' ③ SQL作成（H列）
+    '==============================================================
+    ' CondPT：プロジェクトID＋テンプレートID（UPDATE・DELETE・INSERT のコピー元。years は指定しない）
+    CondPT = "where (project_id, template_id) in (" & ProjTplList & ")"
+
+    ReDim OutArr(1 To UBound(Data, 1), 1 To 1)
+
+    For R = 1 To UBound(Data, 1)
+
+        OutArr(R, 1) = ""
+        Kind = ValText(Data(R, C_KIND))
+        OldName = ValText(Data(R, C_NAME))
+        NewName = ValText(Data(R, C_NEW_NAME))
+        NewCoord = ValText(Data(R, C_NEW_COORD))
+
+        Select Case Kind
+
+            Case KIND_CHANGE
+                SQL = "update " & TBL_POSTING & " set item_name = " & Q(NewName)
+                If NewCoord <> "" Then SQL = SQL & ", output_coordinate = " & Q(NewCoord)
+                SQL = SQL & " " & CondPT & " and item_name = " & Q(OldName) & ";"
+                OutArr(R, 1) = SQL
+
+            Case KIND_DELETE
+                ' ① マッピングを行ごと削除（先に実行する。転記先項目を先に消すと ID が引けなくなる）
+                '    output_item_id1～10 のどれかに、削除する転記先項目の ID が入っている行
+                '    ID は転記先項目マスタから SQL の中で引く（事業所・月ごとに ID が違うため）
+                ' ② 転記先項目マスタを削除
+                '    H列には ①②を改行でつないで書く（実行時は同じトランザクションで①→②の順）
+                OutArr(R, 1) = _
+                    "delete from " & TBL_MAPPING & " m " & _
+                    "where (m.project_id, m.template_id) in (" & ProjTplList & ") " & _
+                    "and exists (select 1 from " & TBL_POSTING & " p " & _
+                    "where (p.project_id, p.template_id) in (" & ProjTplList & ") " & _
+                    "and p.item_name = " & Q(OldName) & " " & _
+                    "and p.output_item_id in (" & MAPPING_OUTPUT_COLS & "));" & vbLf & _
+                    "delete from " & TBL_POSTING & " " & CondPT & _
+                    " and item_name = " & Q(OldName) & ";"
+
+            Case KIND_ADD
+                ' この行の転記先項目IDは IdNumber＋1 から（事業所×年月の順）
+                If FirstID = "" Then FirstID = 転記先項目ID作成(IdPrefix, IdDigits, IdNumber + 1)
+
+                ' s：対象の PJ・TP・LO ごとに既存レコードを1件（output_item_id が一番小さいもの）
+                '    → output_file_no ～ domestic_foreign の6項目をコピーする元
+                ' v：12か月分の years と、その月の転記先座標（F列を起点に列をずらしたもの）
+                ' s × v で、PJ・TP・LO ごとに12レコードを作る
+                ' output_item_id：最大＋1 から1レコードずつ＋1（PJ → LO → years の順）
+                OutArr(R, 1) = _
+                    "insert into " & TBL_POSTING & " (" & COPY_COLS & _
+                    ", output_item_id, item_name, years, output_coordinate) " & _
+                    "select " & S_COPY_COLS & ", " & _
+                    Q(IdPrefix) & " || lpad(cast(" & CStr(IdNumber) & _
+                    " + row_number() over (order by s.project_id, s.location_id, v.ym) as varchar), " & _
+                    IdDigits & ", '0'), " & _
+                    Q(NewName) & ", v.ym, v.coord " & _
+                    "from (select distinct on (project_id, template_id, location_id) * " & _
+                    "from " & TBL_POSTING & " " & CondPT & _
+                    " and (project_id, location_id) in (" & ProjLocList & ") " & _
+                    "order by project_id, template_id, location_id, output_item_id) s " & _
+                    "cross join (values " & 月別座標一覧(CLng(InYear), NewCoord) & ") as v(ym, coord);"
+
+                ' 次の「追加」行のために、事業所数×12 だけ進める
+                IdNumber = IdNumber + CDec(LocationCount) * 12
+                LastID = 転記先項目ID作成(IdPrefix, IdDigits, IdNumber)
+
+        End Select
+
+    Next R
+
+    ' H列の2行目以降をクリアしてから書く（文字列として。折り返しなし）
+    With WS_Res.Range(SQL_COL & RESULT_FIRST_ROW & ":" & SQL_COL & WS_Res.Rows.Count)
+        .ClearContents
+    End With
+    With WS_Res.Range(SQL_COL & RESULT_FIRST_ROW & ":" & SQL_COL & (RESULT_FIRST_ROW + UBound(Data, 1) - 1))
+        .NumberFormat = "@"
+        .WrapText = False
+        .Value = OutArr
+    End With
+
+    '==============================================================
+    ' 完了メッセージ
+    '==============================================================
+    SQL = "SQL文の作成が完了しました（まだDBには実行していません）。" & vbCrLf & vbCrLf & _
+          "プロジェクトID：" & ProjectLabel & vbCrLf & "テンプレート名：" & InTemplate & vbCrLf & _
+          "対象年月：" & InYear & "/04～" & (CLng(InYear) + 1) & "/03" & vbCrLf & vbCrLf & _
+          "追加（INSERT）：" & AddCount & "件" & vbCrLf & _
+          "変更（UPDATE）：" & ChangeCount & "件" & vbCrLf & _
+          "削除（DELETE）：" & DeleteCount & "件（マッピング → 転記先項目マスタの2文）" & vbCrLf & vbCrLf & _
+          "SQL は 10_比較結果確認の " & SQL_COL & "列に書きました。"
+    If AddCount > 0 Then
+        SQL = SQL & vbCrLf & vbCrLf & _
+              "追加で使う転記先項目ID：" & FirstID & " ～ " & LastID & vbCrLf & _
+              "（1行あたり 事業所" & LocationCount & "件 × 12か月。転記先項目マスタに既存レコードが1件も無い事業所は登録されず欠番になります）"
+    End If
+    MsgBox SQL, vbInformation, "完了"
+
+FINALLY:
+    Set WS_Set = Nothing
+    Set WS_Res = Nothing
     Exit Sub
 
 ERR_HANDLER:
@@ -157,39 +477,357 @@ ERR_HANDLER:
     ErrNo = Err.Number
     ErrDesc = Err.Description
 
-    ' 止めたイベントを必ず元に戻す（戻さないと、以後どのシートのイベントも動かなくなる）
-    Application.EnableEvents = True
+    On Error Resume Next
+    Set WS_Set = Nothing
+    Set WS_Res = Nothing
 
-    MsgBox "新転記先座標の設定でエラーが発生しました。" & vbCrLf & vbCrLf & _
-           ErrNo & vbCrLf & ErrDesc, vbExclamation, "エラー"
+    MsgBox ErrNo & vbCrLf & ErrDesc, vbExclamation, "エラー"
 
 End Sub
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 比較用項目名（M80_新旧比較 と同じ揃え方。照合だけに使い、セルの文字は書き換えない）
-'   1. 英数字・記号・スペース（・カタカナ）の全角を半角に揃える（StrConv vbNarrow）
-'   2. −‐― は - に、〜 は ~ に揃える
-'   3. スペース（半角・全角・改行しないスペース）、タブ、セル内改行を取り除く
-'   ※大文字・小文字は区別する
+' 93_TemplateID から template_id を引く（project_id・template_name が一致する行）
+'   見出し名で列を探す。見つからなければ空文字
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function 比較用項目名(ByVal S As String) As String
+Private Function テンプレートID取得(ByVal WS As Worksheet, ByVal ProjectID As String, _
+                                  ByVal TemplateName As String) As String
 
-    S = StrConv(S, vbNarrow)
+    Dim ColPID As Long
+    Dim ColTID As Long
+    Dim ColName As Long
+    Dim LastRow As Long
+    Dim R As Long
 
-    S = Replace(S, ChrW(&H2212), "-")       ' −
-    S = Replace(S, ChrW(&H2010), "-")       ' ‐
-    S = Replace(S, ChrW(&H2015), "-")       ' ―
-    S = Replace(S, ChrW(&H301C), "~")       ' 〜
+    ColPID = 見出し列(WS, "project_id")
+    ColTID = 見出し列(WS, "template_id")
+    ColName = 見出し列(WS, "template_name")
+    If ColPID = 0 Or ColTID = 0 Or ColName = 0 Then Exit Function
 
-    S = Replace(S, " ", "")
-    S = Replace(S, ChrW(&H3000), "")        ' 全角スペース（StrConv で残った場合）
-    S = Replace(S, ChrW(&HA0), "")          ' 改行しないスペース
-    S = Replace(S, vbTab, "")
-    S = Replace(S, vbCr, "")
-    S = Replace(S, vbLf, "")
+    LastRow = 最終行(WS)
 
-    比較用項目名 = S
+    For R = 2 To LastRow
+        If CellText(WS.Cells(R, ColPID)) = ProjectID And CellText(WS.Cells(R, ColName)) = TemplateName Then
+            テンプレートID取得 = CellText(WS.Cells(R, ColTID))
+            Exit Function
+        End If
+    Next R
 
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 92_LocationID から、project_id が一致する location_id を
+' SQL の (project_id, location_id) in 用（('PJ…', 'LO…'), …）にして返す。件数は Count に入れる
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 事業所一覧(ByVal WS As Worksheet, ByVal ProjectID As String, _
+                           ByRef Count As Long) As String
+
+    Dim ColPID As Long
+    Dim ColLID As Long
+    Dim LastRow As Long
+    Dim R As Long
+    Dim LID As String
+    Dim S As String
+
+    Count = 0
+    ColPID = 見出し列(WS, "project_id")
+    ColLID = 見出し列(WS, "location_id")
+    If ColPID = 0 Or ColLID = 0 Then Exit Function
+
+    LastRow = 最終行(WS)
+
+    For R = 2 To LastRow
+        If CellText(WS.Cells(R, ColPID)) = ProjectID Then
+            LID = CellText(WS.Cells(R, ColLID))
+            If LID <> "" Then
+                If InStr(1, S, "(" & Q(ProjectID) & ", " & Q(LID) & ")", vbBinaryCompare) = 0 Then
+                    If S <> "" Then S = S & ", "
+                    S = S & "(" & Q(ProjectID) & ", " & Q(LID) & ")"
+                    Count = Count + 1
+                End If
+            End If
+        End If
+    Next R
+
+    事業所一覧 = S
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 91_ProjectM から、年度・上期下期が一致するプロジェクトIDの配列を返す
+'   80_新旧比較ボタンが作る list_key（年度|上期下期|project_id）の先頭で判定
+'     例）年度 2026・上期 → list_key が「2026|上期|」で始まる行
+'   1件も無ければ要素0個の配列（For Each で回らない）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 対象プロジェクト一覧(ByVal WS As Worksheet, ByVal InYear As String, _
+                                    ByVal InHalf As String) As Variant
+
+    Dim ColKey As Long
+    Dim ColPID As Long
+    Dim LastRow As Long
+    Dim R As Long
+    Dim Head As String
+    Dim PIDText As String
+    Dim S As String
+
+    ColKey = 見出し列(WS, "list_key")
+    ColPID = 見出し列(WS, "project_id")
+
+    If ColKey > 0 And ColPID > 0 Then
+
+        Head = InYear & "|" & InHalf & "|"
+        LastRow = 最終行(WS)
+
+        For R = 2 To LastRow
+            If Left$(CellText(WS.Cells(R, ColKey)), Len(Head)) = Head Then
+                PIDText = CellText(WS.Cells(R, ColPID))
+                If PIDText <> "" Then
+                    If InStr(1, "|" & S & "|", "|" & PIDText & "|", vbBinaryCompare) = 0 Then
+                        If S <> "" Then S = S & "|"
+                        S = S & PIDText
+                    End If
+                End If
+            End If
+        Next R
+
+    End If
+
+    If S = "" Then
+        対象プロジェクト一覧 = Array()
+    Else
+        対象プロジェクト一覧 = Split(S, "|")
+    End If
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' INSERT 用の12か月分（years と転記先座標）を SQL の values 用にして返す
+'   years：年度の4月～翌年3月（「2026」→ 2026/04 … 2027/03）
+'   座標　：起点（F列）の行はそのまま、列を MONTH_COL_OFFSETS だけ右にずらす
+'     例）2026・D4 → ('2026/04', 'D4'), ('2026/05', 'E4'), … ('2026/09', 'I4'),
+'                     ('2026/10', 'D4'), ('2026/11', 'E4'), … ('2027/03', 'I4')
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 月別座標一覧(ByVal FiscalYear As Long, ByVal StartCoord As String) As String
+
+    Dim Offsets As Variant
+    Dim StartCol As Long
+    Dim StartRow As Long
+    Dim i As Long
+    Dim Y As Long
+    Dim M As Long
+    Dim S As String
+
+    Offsets = Split(MONTH_COL_OFFSETS, ",")
+    If Not 座標分解(StartCoord, StartCol, StartRow) Then Exit Function
+
+    For i = 0 To 11
+        M = 4 + i
+        Y = FiscalYear
+        If M > 12 Then
+            M = M - 12
+            Y = Y + 1
+        End If
+        If S <> "" Then S = S & ", "
+        S = S & "(" & Q(Y & "/" & Format$(M, "00")) & ", " & _
+                Q(列名(StartCol + CLng(Offsets(i))) & StartRow) & ")"
+    Next i
+
+    月別座標一覧 = S
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' セル番地（D4・$D$4・d4・全角も可）を列番号と行番号に分ける。形が違えば False
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 座標分解(ByVal Coord As String, ByRef ColNo As Long, ByRef RowNo As Long) As Boolean
+
+    Dim S As String
+    Dim i As Long
+    Dim Letters As String
+    Dim Digits As String
+    Dim Ch As String
+
+    S = UCase$(Replace(Trim$(StrConv(Coord, vbNarrow)), "$", ""))
+    If S = "" Then Exit Function
+
+    For i = 1 To Len(S)
+        Ch = Mid$(S, i, 1)
+        If Ch Like "[A-Z]" Then
+            If Digits <> "" Then Exit Function      ' 数字のあとに英字（D4E など）
+            Letters = Letters & Ch
+        ElseIf Ch Like "#" Then
+            Digits = Digits & Ch
+        Else
+            Exit Function
+        End If
+    Next i
+
+    If Letters = "" Or Digits = "" Or Len(Letters) > 3 Or Len(Digits) > 7 Then Exit Function
+
+    ColNo = 0
+    For i = 1 To Len(Letters)
+        ColNo = ColNo * 26 + (Asc(Mid$(Letters, i, 1)) - Asc("A") + 1)
+    Next i
+    RowNo = CLng(Digits)
+
+    If ColNo < 1 Or ColNo > 16384 Or RowNo < 1 Then Exit Function
+
+    座標分解 = True
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 列番号 → 列名（1 → A、26 → Z、27 → AA）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 列名(ByVal ColNo As Long) As String
+
+    Dim S As String
+    Dim N As Long
+
+    N = ColNo
+    Do While N > 0
+        S = Chr$(Asc("A") + ((N - 1) Mod 26)) & S
+        N = (N - 1) \ 26
+    Loop
+
+    列名 = S
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 転記先項目ID（例：OU0000000123）を、文字の部分・数字の桁数・数値に分ける
+'   読み取れなければ False
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 転記先項目ID分解(ByVal ID As String, ByRef Prefix As String, _
+                                ByRef Digits As Long, ByRef Number As Variant) As Boolean
+
+    Dim i As Long
+    Dim NumPart As String
+
+    ID = Trim$(ID)
+    If ID = "" Then Exit Function
+
+    ' 末尾から数字の部分を取り出す
+    For i = Len(ID) To 1 Step -1
+        If Mid$(ID, i, 1) Like "#" Then
+            NumPart = Mid$(ID, i, 1) & NumPart
+        Else
+            Exit For
+        End If
+    Next i
+
+    If NumPart = "" Or Len(NumPart) > 20 Then Exit Function
+
+    Prefix = Left$(ID, Len(ID) - Len(NumPart))
+    Digits = Len(NumPart)
+    Number = CDec(NumPart)
+
+    転記先項目ID分解 = True
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 転記先項目IDを作る（文字の部分＋0埋めした数字）
+'   例）"OU", 10, 124 → OU0000000124
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 転記先項目ID作成(ByVal Prefix As String, ByVal Digits As Long, _
+                                ByVal Number As Variant) As String
+
+    Dim S As String
+
+    S = CStr(Number)
+    If Len(S) < Digits Then S = String$(Digits - Len(S), "0") & S
+
+    転記先項目ID作成 = Prefix & S
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 使用範囲の最終行・最終列
+'   End(xlUp)・End(xlToLeft) は非表示の行・列（フィルターで隠れた行、
+'   91_ProjectM の list_key・half 列など）を飛ばしてしまうため、UsedRange で求める
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 最終行(ByVal WS As Worksheet) As Long
+    With WS.UsedRange
+        最終行 = .Row + .Rows.Count - 1
+    End With
+End Function
+
+Private Function 最終列(ByVal WS As Worksheet) As Long
+    With WS.UsedRange
+        最終列 = .Column + .Columns.Count - 1
+    End With
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 見出し（1行目）の列番号（小文字にして比べる。無ければ 0）
+'   非表示の列も探す
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 見出し列(ByVal WS As Worksheet, ByVal HeaderName As String) As Long
+
+    Dim LastCol As Long
+    Dim C As Long
+
+    LastCol = 最終列(WS)
+
+    For C = 1 To LastCol
+        If LCase$(Trim$(CStr(WS.Cells(1, C).Value))) = LCase$(HeaderName) Then
+            見出し列 = C
+            Exit Function
+        End If
+    Next C
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 無いシートの一覧（すべてあれば空文字）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function シート不足一覧(ByVal Names As Variant) As String
+
+    Dim N As Variant
+    Dim SH As Worksheet
+    Dim Found As Boolean
+    Dim Msg As String
+
+    For Each N In Names
+        Found = False
+        For Each SH In ThisWorkbook.Worksheets
+            If SH.Name = CStr(N) Then
+                Found = True
+                Exit For
+            End If
+        Next SH
+        If Not Found Then Msg = Msg & "・" & CStr(N) & vbCrLf
+    Next N
+
+    シート不足一覧 = Msg
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' SQL の文字列リテラル（' を '' にして ' で囲む）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function Q(ByVal S As String) As String
+    Q = "'" & Replace(S, "'", "''") & "'"
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' セルの値を文字列で取得（エラー値は空、前後の空白は除く）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function CellText(ByVal Cell As Range) As String
+    CellText = ValText(Cell.Value)
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 値を文字列にする（エラー値・空は空文字、前後の空白は除く）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function ValText(ByVal V As Variant) As String
+    If IsError(V) Then
+        ValText = ""
+    ElseIf IsEmpty(V) Or IsNull(V) Then
+        ValText = ""
+    Else
+        ValText = Trim$(CStr(V))
+    End If
 End Function
 '==================================================================
 ' ここまで
