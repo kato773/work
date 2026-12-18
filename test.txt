@@ -3,14 +3,15 @@
 '   10_比較結果確認の D列（処理分類）をもとに、転記先項目マスタ
 '   （sihon_egdata_pg_table_postingfield）の INSERT／UPDATE／DELETE 文を作り、
 '   対象行の H列に書く
-'   ※今回は SQL を作るだけ。DBには接続せず、実行もしない（④SQL実行は次の段階で追加）
+'   ※続けて DB に実行するか確認し、「はい」ならトランザクションで実行する
 '==================================================================
 '
 '【今回の変更】
-'  ・入力チェックに追加：「追加」の E列の項目名が既に登録されていればエラー
-'      登録済み＝10_比較結果確認の A列（80ボタンで転記先項目マスタから取得した項目名）にある
-'      エラーには、一致した A列の行番号も出す
-'  ・同じ項目名を2行以上で「追加」しようとしていてもエラー
+'  ・④DB実行を追加（SQL を H列に作ったあと、続けて実行するか確認。初期選択は「いいえ」）
+'      接続先 MENU!AR3、本番は警告、トランザクション（失敗したら全部ロールバック）
+'      実行前データを 99_BackupData に xlsx で保存してから実行
+'      実行順：削除（マッピング → 転記先項目マスタ）→ 変更 → 追加
+'      追加がある場合、DB の転記先項目IDの最大値が 94 シートと違えば実行しない（二重登録防止）
 '  ・M81_新Excel調査票差し替え の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -31,7 +32,7 @@
 '  手順3　動作確認
 '    ・先に 80_新旧比較ボタンを押して、91～94 シートと 10_比較結果確認を最新にしておく
 '    ・10_比較結果確認の D列（処理分類）に「追加」「変更」「削除」を入れてボタンを押す
-'      → 対象行の H列に SQL が入る
+'      → 対象行の H列に SQL が入り、続けて DB に実行するか聞かれる（「いいえ」なら SQL だけ）
 '
 '【動き】
 '  1. 80_比較設定の A2 年度・B2 上期下期・C2 プロジェクトID・D2 テンプレート名をチェック
@@ -81,13 +82,26 @@
 '                         10月 D4、11月 E4、12月 F4、1月 G4、2月 H4、3月 I4
 '         ※①②③で既存レコードが1件も無い事業所は登録されない（その分の ID は欠番）
 '         ※years は「2026/04」の形の文字で登録する
-'  5. 作った件数と、使う転記先項目IDの範囲を表示
+'  5. SQL作成の結果（件数・使う転記先項目IDの範囲）を出し、続けてDBに実行するか確認（初期選択は「いいえ」）
+'     「いいえ」なら SQL を作っただけで終了
+'  6. DB実行（「はい」のとき）
+'     ・接続先は MENU!AR3（1 開発／2 検証／3 本番）。本番のときはもう一度警告（初期選択は「いいえ」）
+'     ・追加がある場合、DB の転記先項目IDの最大値（OU00～）が 94_outputItemID A2 と違えば実行しない
+'       （80ボタンのあとに登録があった・この SQL を既に実行した → 80ボタンを押し直す）
+'     ・トランザクションで実行。全部成功したらコミット、1件でも失敗したら全部ロールバック
+'       1. 実行前データを保存：このブックと同じフォルダの 99_BackupData（無ければ作る）
+'            sihon_egdata_pg_table_mapping_BackupData_YYYYMMDDhhmmss.xlsx（削除するマッピング）
+'            sihon_egdata_pg_table_postingfield_BackupData_YYYYMMDDhhmmss.xlsx（削除・変更する転記先項目）
+'          保存に失敗したら実行しない
+'       2. 削除 → 変更 → 追加 の順に実行（削除は ①マッピング → ②転記先項目マスタ）
+'     ・完了メッセージに、テーブルごとの件数と、対象が0件だった行を出す
 '
 '【注意】
-'  ・SQL を作るだけで、DBは変更しない（実行は次の段階で追加する）
 '  ・80ボタンを押したあとに 80_比較設定の A2～D2 を変えた場合は、80ボタンを押し直してから使う
 '  ・削除では、その転記先項目を参照しているマッピング（output_item_id1～10）も行ごと削除する
-'    実行時は①マッピング → ②転記先項目マスタ の順で、同じトランザクションにすること
+'  ・DBに実行したあとは、94_outputItemID を更新しない。もう一度ボタンを押して「追加」を実行しようとすると
+'    最大値チェックで止まる（二重登録を防ぐため）。続けて作業するときは 80ボタンを押し直す
+'  ・元に戻すときは、99_BackupData の xlsx（実行前のデータ）と、完了メッセージの転記先項目IDの範囲を使う
 '==================================================================
 ' ここから（標準モジュール M81_新Excel調査票差し替え に貼り付け）
 '==================================================================
@@ -122,6 +136,9 @@ Private Const SQL_COL As String = "H"       ' SQL を書く列
 Private Const KIND_ADD As String = "追加"
 Private Const KIND_CHANGE As String = "変更"
 Private Const KIND_DELETE As String = "削除"
+
+' 実行前データの保存先（このブックと同じフォルダに作る）
+Private Const BACKUP_FOLDER As String = "99_BackupData"
 
 
 ' INSERT でコピーする列（output_item_id・item_name・years・output_coordinate 以外）
@@ -182,6 +199,35 @@ Public Sub 新Excel調査票差し替え実行()
     Dim Ans As VbMsgBoxResult
     Dim ErrNo As Long
     Dim ErrDesc As String
+
+    ' ④ DB実行用
+    Dim PostWhere As String             ' 転記先項目マスタの条件（1行分。where は付けない）
+    Dim MapWhere As String              ' マッピングの条件（1行分。別名 m。where は付けない）
+    Dim PostBackupWhere As String       ' 実行前データ保存用（全行分を or でつないだもの）
+    Dim MapBackupWhere As String
+    Dim DB_DSN As String
+    Dim EnvName As String
+    Dim Conn As Object
+    Dim InTrans As Boolean
+    Dim DbMaxID As String
+    Dim BackupDir As String
+    Dim BackupStamp As String
+    Dim BackupList As String
+    Dim BackupDone As Boolean
+    Dim KindV As Variant
+    Dim Parts As Variant
+    Dim j As Long
+    Dim StmtSQL As String
+    Dim Affected As Long
+    Dim ExecRowNo As Long
+    Dim ExecKind As String
+    Dim InsTotal As Long
+    Dim UpdTotal As Long
+    Dim PostDelTotal As Long
+    Dim MapDelTotal As Long
+    Dim ZeroList As String
+    Dim StartTime As Single
+    Dim ProcTime As Long
 
     On Error GoTo ERR_HANDLER
 
@@ -427,21 +473,33 @@ Public Sub 新Excel調査票差し替え実行()
                 SQL = SQL & " " & CondPT & " and item_name = " & Q(OldName) & ";"
                 OutArr(R, 1) = SQL
 
+                ' 実行前データ保存用（変更前の転記先項目マスタ）
+                PostWhere = "(project_id, template_id) in (" & ProjTplList & ") and item_name = " & Q(OldName)
+                If PostBackupWhere <> "" Then PostBackupWhere = PostBackupWhere & " or "
+                PostBackupWhere = PostBackupWhere & "(" & PostWhere & ")"
+
             Case KIND_DELETE
                 ' ① マッピングを行ごと削除（先に実行する。転記先項目を先に消すと ID が引けなくなる）
                 '    output_item_id1～10 のどれかに、削除する転記先項目の ID が入っている行
                 '    ID は転記先項目マスタから SQL の中で引く（事業所・月ごとに ID が違うため）
                 ' ② 転記先項目マスタを削除
                 '    H列には ①②を改行でつないで書く（実行時は同じトランザクションで①→②の順）
+                MapWhere = "(m.project_id, m.template_id) in (" & ProjTplList & ") " & _
+                           "and exists (select 1 from " & TBL_POSTING & " p " & _
+                           "where (p.project_id, p.template_id) in (" & ProjTplList & ") " & _
+                           "and p.item_name = " & Q(OldName) & " " & _
+                           "and p.output_item_id in (" & MAPPING_OUTPUT_COLS & "))"
+                PostWhere = "(project_id, template_id) in (" & ProjTplList & ") and item_name = " & Q(OldName)
+
                 OutArr(R, 1) = _
-                    "delete from " & TBL_MAPPING & " m " & _
-                    "where (m.project_id, m.template_id) in (" & ProjTplList & ") " & _
-                    "and exists (select 1 from " & TBL_POSTING & " p " & _
-                    "where (p.project_id, p.template_id) in (" & ProjTplList & ") " & _
-                    "and p.item_name = " & Q(OldName) & " " & _
-                    "and p.output_item_id in (" & MAPPING_OUTPUT_COLS & "));" & vbLf & _
-                    "delete from " & TBL_POSTING & " " & CondPT & _
-                    " and item_name = " & Q(OldName) & ";"
+                    "delete from " & TBL_MAPPING & " m where " & MapWhere & ";" & vbLf & _
+                    "delete from " & TBL_POSTING & " where " & PostWhere & ";"
+
+                ' 実行前データ保存用（削除するマッピング・転記先項目マスタ）
+                If MapBackupWhere <> "" Then MapBackupWhere = MapBackupWhere & " or "
+                MapBackupWhere = MapBackupWhere & "(" & MapWhere & ")"
+                If PostBackupWhere <> "" Then PostBackupWhere = PostBackupWhere & " or "
+                PostBackupWhere = PostBackupWhere & "(" & PostWhere & ")"
 
             Case KIND_ADD
                 ' この行の転記先項目IDは IdNumber＋1 から（事業所×年月の順）
@@ -485,23 +543,241 @@ Public Sub 新Excel調査票差し替え実行()
     End With
 
     '==============================================================
-    ' 完了メッセージ
+    ' SQL作成の結果（ここまでで H列に SQL が入っている）
     '==============================================================
-    SQL = "SQL文の作成が完了しました（まだDBには実行していません）。" & vbCrLf & vbCrLf & _
+    SQL = "SQL文の作成が完了しました（" & SQL_COL & "列）。" & vbCrLf & vbCrLf & _
           "プロジェクトID：" & ProjectLabel & vbCrLf & "テンプレート名：" & InTemplate & vbCrLf & _
-          "対象年月：" & InYear & "/04～" & (CLng(InYear) + 1) & "/03" & vbCrLf & vbCrLf & _
+          "対象年月（追加）：" & InYear & "/04～" & (CLng(InYear) + 1) & "/03" & vbCrLf & vbCrLf & _
           "追加（INSERT）：" & AddCount & "件" & vbCrLf & _
           "変更（UPDATE）：" & ChangeCount & "件" & vbCrLf & _
-          "削除（DELETE）：" & DeleteCount & "件（マッピング → 転記先項目マスタの2文）" & vbCrLf & vbCrLf & _
-          "SQL は 10_比較結果確認の " & SQL_COL & "列に書きました。"
+          "削除（DELETE）：" & DeleteCount & "件（マッピング → 転記先項目マスタの2文）"
     If AddCount > 0 Then
         SQL = SQL & vbCrLf & vbCrLf & _
               "追加で使う転記先項目ID：" & FirstID & " ～ " & LastID & vbCrLf & _
               "（1行あたり 事業所" & LocationCount & "件 × 12か月。転記先項目マスタに既存レコードが1件も無い事業所は登録されず欠番になります）"
     End If
-    MsgBox SQL, vbInformation, "完了"
+
+    '==============================================================
+    ' ④ DB実行
+    '   接続先（MENU!AR3）を決めてから、実行するか確認する（初期選択は「いいえ」）
+    '   「いいえ」なら SQL を作っただけで終了
+    '==============================================================
+    Select Case ThisWorkbook.Worksheets("MENU").Range("AR3").Value
+        Case 1
+            DB_DSN = "sihon-egdata-dev-postgresql"
+            EnvName = "開発"
+        Case 2
+            DB_DSN = "sihon-egdata-it-postgresql"
+            EnvName = "検証"
+        Case 3
+            DB_DSN = "sihon-egdata-stg-postgresql"
+            EnvName = "本番"
+        Case Else
+            MsgBox SQL & vbCrLf & vbCrLf & _
+                   "接続先環境（MENU）が選択されていないため、DBには実行していません。", _
+                   vbExclamation, "SQL実行"
+            GoTo FINALLY
+    End Select
+
+    Ans = MsgBox(SQL & vbCrLf & vbCrLf & _
+                 "接続先：" & EnvName & "環境" & vbCrLf & _
+                 "続けて、このSQLをDBに実行しますか？" & vbCrLf & _
+                 "（「いいえ」なら SQL を作っただけで終了します）", _
+                 vbYesNo + vbQuestion + vbDefaultButton2, "SQL実行")
+    If Ans <> vbYes Then GoTo FINALLY
+
+    If Not 本番接続確認(EnvName) Then GoTo FINALLY
+
+    '--------------------------------------------------------------
+    ' 実行前データの保存先（このブックと同じフォルダの 99_BackupData。無ければ作る）
+    '--------------------------------------------------------------
+    If ThisWorkbook.Path = "" Then
+        MsgBox "このブックが保存されていないため、実行前データの保存先が決められません。" & vbCrLf & _
+               "ブックを保存してから再実行してください。DBには実行していません。", _
+               vbExclamation, "SQL実行"
+        GoTo FINALLY
+    End If
+
+    If LCase$(Left$(ThisWorkbook.Path, 4)) = "http" Then
+        MsgBox "このブックがOneDrive・SharePoint上で開かれているため、" & vbCrLf & _
+               "実行前データの保存先（" & BACKUP_FOLDER & "）フォルダを作れません。" & vbCrLf & _
+               "PCのフォルダにあるブックを開いて再実行してください。DBには実行していません。", _
+               vbExclamation, "SQL実行"
+        GoTo FINALLY
+    End If
+
+    BackupDir = ThisWorkbook.Path & "\" & BACKUP_FOLDER
+    If Dir(BackupDir, vbDirectory) = "" Then MkDir BackupDir
+    BackupStamp = Format(Now, "yyyymmddhhnnss")
+
+    StartTime = Timer
+    Application.StatusBar = "DBに接続しています…"
+
+    Set Conn = CreateObject("ADODB.Connection")
+    Conn.Open "DSN=" & DB_DSN & ";"
+
+    '--------------------------------------------------------------
+    ' 追加がある場合：DB の転記先項目IDの最大値が 94_outputItemID A2 と同じか確認
+    '   違う＝80ボタンのあとに誰かが登録した（または、この SQL を既に実行した）
+    '   → ID が重なる・同じ項目を二重に登録するおそれがあるので実行しない
+    '--------------------------------------------------------------
+    If AddCount > 0 Then
+        DbMaxID = 転記先項目ID最大値(Conn)
+        If DbMaxID <> MaxID Then
+            Conn.Close
+            Set Conn = Nothing
+            Application.StatusBar = False
+            MsgBox "DBの転記先項目IDの最大値が、80ボタンで取得したときから変わっています。" & vbCrLf & _
+                   "（94_outputItemID：" & MaxID & "　DB：" & DbMaxID & "）" & vbCrLf & vbCrLf & _
+                   "80ボタンのあとに転記先項目が登録された（またはこの SQL を既に実行した）可能性があります。" & vbCrLf & _
+                   "80_新旧比較ボタンを押し直してから、もう一度実行してください。DBには実行していません。", _
+                   vbExclamation, "SQL実行"
+            GoTo FINALLY
+        End If
+    End If
+
+    '--------------------------------------------------------------
+    ' トランザクション
+    '   1. 実行前データ（削除・変更するマッピング／転記先項目マスタ）を xlsx に保存
+    '      （保存に失敗したら実行しない）
+    '   2. 削除 → 変更 → 追加 の順に実行
+    '      （削除は ①マッピング → ②転記先項目マスタ の順）
+    '   全部成功したらコミット、1件でも失敗したら全部ロールバック
+    '--------------------------------------------------------------
+    On Error GoTo EXEC_ERR
+
+    Conn.BeginTrans
+    InTrans = True
+
+    Application.StatusBar = "実行前データを保存しています…"
+    BackupList = 実行前データ保存(Conn, MapBackupWhere, PostBackupWhere, BackupDir, BackupStamp)
+    BackupDone = True
+
+    For Each KindV In Array(KIND_DELETE, KIND_CHANGE, KIND_ADD)
+
+        For R = 1 To UBound(Data, 1)
+
+            If ValText(Data(R, C_KIND)) = CStr(KindV) And CStr(OutArr(R, 1)) <> "" Then
+
+                ExecRowNo = RESULT_FIRST_ROW + R - 1
+                ExecKind = CStr(KindV)
+                Application.StatusBar = "SQLを実行しています…（" & ExecRowNo & "行目：" & ExecKind & "）"
+
+                Parts = Split(CStr(OutArr(R, 1)), vbLf)
+
+                For j = 0 To UBound(Parts)
+
+                    ' 末尾の ; は外して実行
+                    StmtSQL = Trim$(CStr(Parts(j)))
+                    If Right$(StmtSQL, 1) = ";" Then StmtSQL = Left$(StmtSQL, Len(StmtSQL) - 1)
+
+                    If StmtSQL <> "" Then
+
+                        Affected = 0
+                        Conn.Execute StmtSQL, Affected
+
+                        Select Case ExecKind
+                            Case KIND_DELETE
+                                If j = 0 Then
+                                    MapDelTotal = MapDelTotal + Affected
+                                Else
+                                    PostDelTotal = PostDelTotal + Affected
+                                    If Affected = 0 Then
+                                        ZeroList = ZeroList & "・" & ExecRowNo & "行目（削除）：" & ValText(Data(R, C_NAME)) & vbCrLf
+                                    End If
+                                End If
+                            Case KIND_CHANGE
+                                UpdTotal = UpdTotal + Affected
+                                If Affected = 0 Then
+                                    ZeroList = ZeroList & "・" & ExecRowNo & "行目（変更）：" & ValText(Data(R, C_NAME)) & vbCrLf
+                                End If
+                            Case KIND_ADD
+                                InsTotal = InsTotal + Affected
+                                If Affected = 0 Then
+                                    ZeroList = ZeroList & "・" & ExecRowNo & "行目（追加）：" & ValText(Data(R, C_NEW_NAME)) & vbCrLf
+                                End If
+                        End Select
+
+                    End If
+
+                Next j
+
+            End If
+
+        Next R
+
+    Next KindV
+
+    Conn.CommitTrans
+    InTrans = False
+
+    On Error GoTo ERR_HANDLER
+
+    Conn.Close
+    Set Conn = Nothing
+
+    ProcTime = CLng(Timer - StartTime)
+    Application.StatusBar = False
+
+    '--------------------------------------------------------------
+    ' 完了メッセージ
+    '   94_outputItemID はわざと更新しない（同じ SQL をもう一度実行しようとしたときに、
+    '   上の最大値チェックで止めるため）。続けて作業するときは 80ボタンを押し直す
+    '--------------------------------------------------------------
+    SQL = "DBへの実行が完了しました。（" & EnvName & "環境・" & ProcTime & "秒）" & vbCrLf & vbCrLf & _
+          "追加（INSERT）：" & InsTotal & "レコード" & _
+          IIf(AddCount > 0, "（転記先項目ID " & FirstID & " ～ " & LastID & " の範囲）", "") & vbCrLf & _
+          "変更（UPDATE）：" & UpdTotal & "レコード" & vbCrLf & _
+          "削除（DELETE）：転記先項目マスタ " & PostDelTotal & "レコード、マッピング " & MapDelTotal & "レコード" & vbCrLf & vbCrLf & _
+          "実行前データの保存先：" & BackupDir & vbCrLf & _
+          BackupList & vbCrLf & _
+          "続けて作業する場合は、80_新旧比較ボタンを押し直してください。"
+
+    If ZeroList <> "" Then
+        MsgBox SQL & vbCrLf & vbCrLf & _
+               "以下は対象が0件でした（該当データなし）。" & vbCrLf & ZeroList, _
+               vbExclamation, "完了"
+    Else
+        MsgBox SQL, vbInformation, "完了"
+    End If
 
 FINALLY:
+    Application.StatusBar = False
+    Set WS_Set = Nothing
+    Set WS_Res = Nothing
+    Exit Sub
+
+EXEC_ERR:
+
+    ' On Error Resume Next で Err が消えるため、先に退避する
+    ErrNo = Err.Number
+    ErrDesc = Err.Description
+
+    On Error Resume Next
+
+    If Not Conn Is Nothing Then
+        If InTrans Then Conn.RollbackTrans
+        If Conn.State <> 0 Then Conn.Close
+    End If
+    Set Conn = Nothing
+
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+    Application.DisplayAlerts = True
+
+    If BackupDone Then
+        SQL = "SQLの実行中にエラーが発生しました。" & vbCrLf & _
+              "（" & ExecRowNo & "行目：" & ExecKind & "）" & vbCrLf
+    Else
+        SQL = "実行前データの抽出・保存中にエラーが発生しました。（" & BackupDir & "）" & vbCrLf
+    End If
+
+    MsgBox SQL & _
+           "実行内容はすべてロールバックされました（DBは変更されていません）。" & vbCrLf & vbCrLf & _
+           "エラー番号：" & ErrNo & vbCrLf & _
+           "エラー内容：" & ErrDesc, _
+           vbCritical, "エラー"
+
     Set WS_Set = Nothing
     Set WS_Res = Nothing
     Exit Sub
@@ -512,12 +788,200 @@ ERR_HANDLER:
     ErrDesc = Err.Description
 
     On Error Resume Next
+
+    If Not Conn Is Nothing Then
+        If Conn.State <> 0 Then Conn.Close
+    End If
+    Set Conn = Nothing
+
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
     Set WS_Set = Nothing
     Set WS_Res = Nothing
 
-    MsgBox ErrNo & vbCrLf & ErrDesc, vbExclamation, "エラー"
+    MsgBox "処理中にエラーが発生しました。" & vbCrLf & _
+           "エラー番号：" & ErrNo & vbCrLf & _
+           "エラー内容：" & ErrDesc, _
+           vbCritical, "エラー"
 
 End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' DB の転記先項目IDの最大値（OU00 で始まるもの）。1件も無ければ OU0000000000
+'   80_新旧比較ボタンが 94_outputItemID A2 に書くのと同じ取り方
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 転記先項目ID最大値(ByVal Conn As Object) As String
+
+    Dim Rs As Object
+    Dim V As Variant
+
+    Set Rs = Conn.Execute( _
+        "select max(output_item_id) as max_output_item_id " & _
+        "from " & TBL_POSTING & " " & _
+        "where output_item_id like 'OU00%'")
+
+    V = Rs.Fields("max_output_item_id").Value
+    If IsNull(V) Then
+        転記先項目ID最大値 = "OU0000000000"
+    ElseIf Trim$(V & "") = "" Then
+        転記先項目ID最大値 = "OU0000000000"
+    Else
+        転記先項目ID最大値 = Trim$(V & "")
+    End If
+
+    Rs.Close
+    Set Rs = Nothing
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 実行前データの保存（削除・変更の対象を、実行する前に抽出して xlsx に保存）
+'   マッピング　　　：MapWhere（削除する行。別名 m）
+'   転記先項目マスタ：PostWhere（削除・変更する行）
+'   保存先：BackupDir\テーブル名_BackupData_YYYYMMDDhhmmss.xlsx
+'   条件が無い・抽出が0件のテーブルはファイルを作らない
+'   戻り値：結果の一覧（完了メッセージ用）
+'   ※エラーは呼び出し側に返す（呼び出し側でロールバックし、実行しない）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 実行前データ保存( _
+    ByVal Conn As Object, _
+    ByVal MapWhere As String, _
+    ByVal PostWhere As String, _
+    ByVal BackupDir As String, _
+    ByVal Stamp As String) As String
+
+    Dim Result As String
+
+    If MapWhere <> "" Then
+        Result = Result & 抽出保存(Conn, TBL_MAPPING, _
+                     "select m.* from " & TBL_MAPPING & " m where " & MapWhere, BackupDir, Stamp)
+    End If
+
+    If PostWhere <> "" Then
+        Result = Result & 抽出保存(Conn, TBL_POSTING, _
+                     "select * from " & TBL_POSTING & " where " & PostWhere, BackupDir, Stamp)
+    End If
+
+    If Result = "" Then Result = "・（削除・変更が無いため保存なし）" & vbCrLf
+
+    実行前データ保存 = Result
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 1テーブル分を抽出して xlsx に保存（マッピング生成ツールの削除前データ保存と同じ形）
+'   データは文字列として貼り付け（IDの0埋め・"="始まりの値を崩さない）
+'   戻り値：結果の1行（「・ファイル名（n件）」）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 抽出保存( _
+    ByVal Conn As Object, _
+    ByVal TableName As String, _
+    ByVal SelectSQL As String, _
+    ByVal BackupDir As String, _
+    ByVal Stamp As String) As String
+
+    Dim Rs As Object
+    Dim WB As Workbook
+    Dim WS_Out As Worksheet
+    Dim F As Long
+    Dim RowCount As Long
+    Dim FileName As String
+    Dim ErrNo As Long
+    Dim ErrDesc As String
+
+    On Error GoTo SAVE_ERR
+
+    Set Rs = Conn.Execute(SelectSQL)
+
+    If Rs.EOF Then
+
+        抽出保存 = "・" & TableName & "：0件（ファイルなし）" & vbCrLf
+
+    Else
+
+        Application.ScreenUpdating = False
+        Application.DisplayAlerts = False
+
+        Set WB = Workbooks.Add(xlWBATWorksheet)
+        Set WS_Out = WB.Worksheets(1)
+        WS_Out.Name = Left$(TableName, 31)
+
+        ' 見出し
+        For F = 0 To Rs.Fields.Count - 1
+            WS_Out.Cells(1, F + 1).Value = Rs.Fields(F).Name
+        Next F
+
+        WS_Out.Range(WS_Out.Cells(2, 1), WS_Out.Cells(WS_Out.Rows.Count, Rs.Fields.Count)).NumberFormat = "@"
+
+        RowCount = WS_Out.Range("A2").CopyFromRecordset(Rs)
+
+        With WS_Out.Range(WS_Out.Cells(1, 1), WS_Out.Cells(1, Rs.Fields.Count))
+            .Font.Bold = True
+            .Interior.Color = RGB(&H9B, &HC2, &HE6)
+        End With
+
+        WS_Out.Cells.EntireColumn.AutoFit
+        WS_Out.Range("A1").AutoFilter
+
+        FileName = TableName & "_BackupData_" & Stamp & ".xlsx"
+
+        WB.SaveAs FileName:=BackupDir & "\" & FileName, FileFormat:=51     ' 51 = xlsx
+        WB.Close SaveChanges:=False
+        Set WB = Nothing
+
+        Application.DisplayAlerts = True
+        Application.ScreenUpdating = True
+
+        抽出保存 = "・" & FileName & "（" & RowCount & "件）" & vbCrLf
+
+    End If
+
+    Rs.Close
+    Set Rs = Nothing
+
+    Exit Function
+
+SAVE_ERR:
+
+    ErrNo = Err.Number
+    ErrDesc = Err.Description
+
+    On Error Resume Next
+
+    If Not WB Is Nothing Then WB.Close SaveChanges:=False
+    If Not Rs Is Nothing Then
+        If Rs.State <> 0 Then Rs.Close
+    End If
+
+    Application.DisplayAlerts = True
+    Application.ScreenUpdating = True
+
+    On Error GoTo 0
+
+    Err.Raise ErrNo, "抽出保存", ErrDesc
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 本番環境の接続確認（このモジュール専用：Private）
+'   本番のときだけ警告を出す（開発・検証は何も出さずに True）
+'   ボタンの初期選択は「いいえ」
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 本番接続確認(ByVal EnvName As String) As Boolean
+
+    If EnvName <> "本番" Then
+        本番接続確認 = True
+        Exit Function
+    End If
+
+    本番接続確認 = (MsgBox( _
+        "本番環境DBに接続しますが宜しいですか？" & vbCrLf & vbCrLf & _
+        "実行した更新・削除処理は即座に本番データへ反映され、元に戻すことはできません。" & vbCrLf & _
+        "操作内容を十分に確認したうえで実行してください。", _
+        vbYesNo + vbExclamation + vbDefaultButton2, _
+        "本番環境への接続") = vbYes)
+
+End Function
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 ' 93_TemplateID から template_id を引く（project_id・template_name が一致する行）
