@@ -9,10 +9,11 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・一次判定で、新Excel調査票に一致する項目名が無い行は
-'    C列に「確認必要：一致する項目名なし」を書き、A～E列を #F4B084 の色にする
-'    （項目名が空の行も「確認必要」にする）
-'  ・完了メッセージの照合結果の件数も「確認必要：一致する項目名なし」で表示
+'  ・D列 処理分類、E列 新転記先項目名、F列 新転記先座標 を書くようにした
+'      更新必要（項目名変更無し、座標変更あり） → D「変更」、E 新Excel調査票の項目名、F「D」＋行
+'      確認必要（一致する項目名なし）           → D「削除」
+'      更新不要                                 → D～F 空欄
+'  ・罫線・色付けを A～F列に広げた（Const TABLE_LAST_COL ＝ "F"）
 '  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -65,8 +66,9 @@
 '             （1件目の事業所の項目だけを取る）
 '       並び：output_item_id
 '  5. 10_比較結果確認シートの2行目以降をクリア（値・罫線）し、A2 から貼り付け（文字列として）
-'     新Excel調査票の A列と照合して C列に一次判定、D列に新しい座標を書き、
-'     A～E列に罫線を引いて、一次判定で行に色を付ける（更新不要：グレー／更新必要：黄色）
+'     新Excel調査票の A列と照合して C列に一次判定、D列に処理分類（変更／削除）、
+'     E列に新転記先項目名、F列に新転記先座標を書き、
+'     A～F列に罫線を引いて、一次判定で行に色を付ける（更新不要：グレー／更新必要：黄色）
 '     B1 に見出しを設定（上期 →「転記先座標(4月)」／下期 →「転記先座標(10月)」）
 '  6. 件数を表示。91以降のシートは非表示に戻す
 '
@@ -89,11 +91,15 @@ Private Const SHEET_NEW As String = "新Excel調査票"        ' 新レイアウ
 Private Const MSG_NO_CHANGE As String = "更新不要：項目名、座標変更無し"
 Private Const MSG_COORD_CHANGE As String = "更新必要：項目名変更無し、座標変更あり"
 Private Const MSG_NOT_FOUND As String = "確認必要：一致する項目名なし"
-Private Const NEW_COORD_COL As String = "D"     ' 更新必要のとき、新しい座標（「D」＋新Excel調査票の行）
+
+' 10_比較結果確認 D列の処理分類
+Private Const KIND_CHANGE As String = "変更"     ' 更新必要（座標変更）のとき
+Private Const KIND_DELETE As String = "削除"     ' 確認必要（一致する項目名なし）のとき
+Private Const NEW_COORD_COL As String = "D"     ' 新転記先座標の列名（F列に「D」＋新Excel調査票の行を書く）
 
 Private Const RESULT_FIRST_ROW As Long = 2      ' 10_比較結果確認シートの貼り付け開始行
 Private Const RESULT_COLS As String = "A:B"     ' 貼り付ける列（転記先項目名・転記先座標）
-Private Const TABLE_LAST_COL As String = "E"    ' 罫線・色付けの最終列（列を増やしたらここを直す）
+Private Const TABLE_LAST_COL As String = "F"    ' 罫線・色付けの最終列（列を増やしたらここを直す）
 
 ' 一次判定（C列）での行の色
 '   更新不要：グレー（背景 #D9D9D9、文字 #808080）／更新必要：黄色（背景 #FFFF00）
@@ -405,15 +411,15 @@ ERR_HANDLER:
 End Sub
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 新Excel調査票との照合（10_比較結果確認 C列に判定、D列に新しい座標を書く）
+' 新Excel調査票との照合（10_比較結果確認 C列に一次判定、D列に処理分類、E・F列に新しい項目名・座標を書く）
 '   10_比較結果確認 A列（転記先項目名）と同じ文字列を、新Excel調査票の A列から探す
-'     ・見つかり、その行番号＝B列（転記先座標）の行番号 → 「更新不要：項目名、座標変更無し」
-'     ・見つかったが、行番号が違う                     → 「更新必要：項目名変更無し、座標変更あり」
-'                                                        D列に「D」＋新Excel調査票の行（例：D15）
-'     ・見つからない（項目名が空の行も含む）           → 「確認必要：一致する項目名なし」
+'     ・見つかり、その行番号＝B列（転記先座標）の行番号 → C「更新不要：項目名、座標変更無し」　D～F 空欄
+'     ・見つかったが、行番号が違う                     → C「更新必要：項目名変更無し、座標変更あり」
+'                                                        D「変更」　E 新Excel調査票の項目名　F「D」＋行（例：D15）
+'     ・見つからない（項目名が空の行も含む）           → C「確認必要：一致する項目名なし」　D「削除」
 '   ※項目名は 比較用項目名 で揃えてから完全一致で比べる
 '     （スペース・改行を取り除き、英数字・記号・スペースの全角を半角に揃える。大文字・小文字は区別する）
-'     C列・D列の判定だけに使い、10_比較結果確認・新Excel調査票の文字は書き換えない
+'     照合だけに使い、10_比較結果確認・新Excel調査票の文字は書き換えない（E列にはセルの文字のまま書く）
 '   ※新Excel調査票に同じ項目名が複数ある場合、どれか1つでも行番号が一致すれば「更新不要」
 '   ※座標の行番号は、B列の最初のセル番地の末尾の数字（例：C15 → 15、$C$15 → 15、
 '     C15:D16 → 15）。数字が無い座標は「座標変更あり」とする
@@ -430,6 +436,7 @@ Private Sub 新調査票照合(ByVal WS_Res As Worksheet, ByVal WS_New As Worksh
     Dim R As Long
     Dim Key As String
     Dim RowNo As Long
+    Dim NewRow As Long
 
     NoChangeCount = 0
     CoordChangeCount = 0
@@ -470,13 +477,15 @@ Private Sub 新調査票照合(ByVal WS_Res As Worksheet, ByVal WS_New As Worksh
     ' 10_比較結果確認 A～B列を照合し、C列（判定）・D列（新しい座標）に書く
     '--------------------------------------------------------------
     ResData = WS_Res.Range("A" & RESULT_FIRST_ROW & ":B" & (RESULT_FIRST_ROW + HitCount - 1)).Value
-    ReDim OutArr(1 To HitCount, 1 To 2)     ' 1：C列 判定　2：D列 新しい座標
+    ReDim OutArr(1 To HitCount, 1 To 4)     ' 1：C列 一次判定　2：D列 処理分類　3：E列 新転記先項目名　4：F列 新転記先座標
 
     For R = 1 To HitCount
 
-        ' 一致する項目名が見つからなければ「確認必要」のまま（項目名が空の行も含む）
+        ' 一致する項目名が見つからなければ「確認必要」「削除」のまま（項目名が空の行も含む）
         OutArr(R, 1) = MSG_NOT_FOUND
-        OutArr(R, 2) = ""
+        OutArr(R, 2) = KIND_DELETE
+        OutArr(R, 3) = ""
+        OutArr(R, 4) = ""
 
         If IsError(ResData(R, 1)) Then GoTo NEXT_R
         Key = 比較用項目名(CStr(ResData(R, 1)))
@@ -490,22 +499,31 @@ Private Sub 新調査票照合(ByVal WS_Res As Worksheet, ByVal WS_New As Worksh
         End If
 
         If RowNo > 0 And InStr(1, Dict(Key), "|" & RowNo & "|", vbBinaryCompare) > 0 Then
+            ' 更新不要：処理分類・新項目名・新座標は空欄
             OutArr(R, 1) = MSG_NO_CHANGE
+            OutArr(R, 2) = ""
             NoChangeCount = NoChangeCount + 1
         Else
-            OutArr(R, 1) = MSG_COORD_CHANGE
-            ' D列：「D」＋新Excel調査票で見つかった行（複数あるときは最初の行）
+            ' 更新必要（項目名変更無し、座標変更あり）
+            '   新Excel調査票で見つかった行（複数あるときは最初の行）を使う
             '   Dict(Key) は「|行|行|…|」なので、Split の 1番目が最初の行
-            OutArr(R, 2) = NEW_COORD_COL & Split(Dict(Key), "|")(1)
+            NewRow = CLng(Split(Dict(Key), "|")(1))
+            OutArr(R, 1) = MSG_COORD_CHANGE
+            OutArr(R, 2) = KIND_CHANGE
+            ' E列：新Excel調査票 A列の項目名（揃える前の、セルに書かれたままの文字）
+            OutArr(R, 3) = Trim$(CStr(NewData(NewRow, 1)))
+            ' F列：「D」＋新Excel調査票の行
+            OutArr(R, 4) = NEW_COORD_COL & NewRow
             CoordChangeCount = CoordChangeCount + 1
         End If
 
 NEXT_R:
     Next R
 
-    ' C～D列に書く（D列は文字列として。座標が数式・数値に変わらないように）
-    With WS_Res.Range("C" & RESULT_FIRST_ROW & ":D" & (RESULT_FIRST_ROW + HitCount - 1))
-        .Columns(2).NumberFormat = "@"
+    ' C～F列に書く（E・F列は文字列として。項目名や座標が数式・数値に変わらないように）
+    With WS_Res.Range("C" & RESULT_FIRST_ROW & ":F" & (RESULT_FIRST_ROW + HitCount - 1))
+        .Columns(3).NumberFormat = "@"
+        .Columns(4).NumberFormat = "@"
         .Value = OutArr
     End With
 
