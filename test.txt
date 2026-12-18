@@ -1,17 +1,12 @@
 '==================================================================
-' 84シート「絞込結果クリア」ボタン（専用モジュール）
-'   フィルターの絞り込みを解除する
-'   I～Z列と AC列（M84 の DELETE文）の3行目以降をクリアする（値・罫線）
-'   AB列・AC列を非表示にする
-'   ※行は削除しない（A～G列の条件はそのまま残る）
-'   ※Q・U列の非表示はそのまま
-'   ※メッセージは出さない
+' 新旧比較ツール「80_新旧比較」ボタン（標準モジュール M80_新旧比較）
+'   1. DBに接続し、91_ProjectM・93_TemplateID を更新する
+'      （マッピング生成ツールの M80 と同じ処理）
+'   2. 80_比較設定シートの A2～D2 を条件に、転記先項目マスタ
+'      （sihon_egdata_pg_table_postingfield）から
+'      転記先項目名（item_name）・転記先座標（output_coordinate）を取得し、
+'      比較結果シートの A2 から貼り付ける
 '==================================================================
-'
-'【今回の変更】
-'  ・最初にフィルターの絞り込みを解除する（全行を表示に戻す。フィルターボタンは残す）
-'  ・M86_絞込結果クリア の中身を全部消して、この下の「ここから」～「ここまで」を
-'    貼り直す（ボタンはそのままで良い）
 '
 '【設定手順】
 '  手順1　標準モジュールを追加してコードを貼り付ける
@@ -19,69 +14,587 @@
 '    2. 左の「プロジェクト」ウィンドウでブック（VBAProject）を右クリック
 '       →「挿入」→「標準モジュール」
 '    3. 追加されたモジュールのプロパティ（F4）で「(オブジェクト名)」を
-'       「M86_絞込結果クリア」に変更（名前は任意。他と重ならなければ良い）
+'       「M80_新旧比較」に変更（名前は任意。他と重ならなければ良い）
 '    4. この下の「ここから」～「ここまで」を貼り付けて保存（.xlsm のまま）
 '       ※コード画面の先頭に既に「Option Explicit」がある場合は、貼り付けた側の
 '         「Option Explicit」を1行消す（2つあるとエラーになる）
 '
-'  手順2　M85_削除対象絞り込み から「絞込結果クリア」を消す
-'    前回の版（M85 に絞込結果クリアを入れた版）を貼った場合だけ必要。
-'    同じ名前の Public Sub が2つあると、ボタンを押したときに
-'    「あいまいな名前が検出されました」のエラーになる。
-'    → M85_削除対象絞り込み の「Public Sub 絞込結果クリア()」～「End Sub」を削除する
-'      （または M85 の中身を全部消して、絞込結果クリアの無い版を貼り直す）
+'  手順2　ボタンにマクロを登録する
+'    ・「80_新旧比較」ボタンを右クリック →「マクロの登録」で
+'      「新旧比較」を選んで「OK」
 '
-'  手順3　84シートに「絞込結果クリア」ボタンを置く
-'    ・既にボタンを置いている場合：ボタンを右クリック →「マクロの登録」で
-'      「絞込結果クリア」を選び直して「OK」
-'    ・まだ無い場合：「開発」タブ →「挿入」→「フォーム コントロール」の「ボタン」で
-'      84シートにボタンを描き（1～2行目か Z列より右）、「マクロの登録」で
-'      「絞込結果クリア」を選んで「OK」。右クリック →「テキストの編集」で名前を入力
+'  手順3　シート名を確認する
+'    ・このコードは次のシート名を使う。実際のシート名と違う場合は、
+'      「ここから」のすぐ下の Const を直す
+'        SHEET_SETTING  = "80_比較設定"     （条件の入力シート）
+'        SHEET_RESULT   = "比較結果"         （結果の貼り付け先）
+'        SHEET_PROJECT  = "91_ProjectM"
+'        SHEET_TEMPLATE = "93_TemplateID"
+'    ・MENU シートの AR3（接続先 1 開発／2 検証／3 本番）を使う
 '
+'  手順4　動作確認
+'    ・MENU で接続先（AR3）を選ぶ
+'    ・80_比較設定の A2 年度、B2 上期下期、C2 プロジェクトID、D2 テンプレート名を入れて
+'      ボタンを押す → 比較結果シートの A2 以降に 転記先項目名・転記先座標 が入る
+'
+'【動き】
+'  1. MENU!AR3 で接続先を決める（本番のときは警告。「いいえ」で終了）
+'  2. 80_比較設定の A2～D2 をチェック（空欄・形式違いはメッセージを出して終了）
+'       A2 年度　　　：先頭4桁の数字（「2026」「2026年度」どちらでも可）
+'       B2 上期下期　：「上期」または「下期」
+'       C2 プロジェクトID
+'       D2 テンプレート名
+'  3. 91_ProjectM を更新（全件。list_key・half 列を追加して並べ替え）
+'     93_TemplateID を更新（全件。D2 のプルダウンで他のプロジェクトも選べるように）
+'  4. 転記先項目マスタから取得
+'       条件：project_id ＝ C2
+'             template_name ＝ D2（93 と同じ template テーブルで名前→IDを結合）
+'             years ＝ 上期なら「A2/04」、下期なら「A2/10」
+'               （years が 2026/04・2026/04/01・2026-04-01 のどの形でも一致するよう、
+'                 先頭7文字の「-」を「/」に置き換えて比べる）
+'       並び：location_id → output_item_id
+'  5. 比較結果シートの2行目以降をクリアし、A2 から貼り付け（文字列として）
+'  6. 件数を表示。91以降のシートは非表示に戻す
+'
+'【注意】
+'  ・転記先項目名・転記先座標は「転記先項目マスタ（postingfield）」の列のため、
+'    転記元項目テーブル（sourcefield）ではなく postingfield から取得している
+'  ・SELECT のみで、DBは変更しない
 '==================================================================
-' ここから（標準モジュール M86_絞込結果クリア に貼り付け）
+' ここから（標準モジュール M80_新旧比較 に貼り付け）
 '==================================================================
 Option Explicit
 
-Private Const SHEET_84 As String = "84_転記元項目、マッピング設定削除"
-Private Const FIRST_ROW As Long = 3                 ' 84シートのデータ開始行
-Private Const CLEAR_FIRST_COL As String = "I"       ' クリアする最初の列
-Private Const CLEAR_LAST_COL As String = "Z"        ' クリアする最後の列
-Private Const SQL_OUT_COL As String = "AC"          ' M84 の DELETE文の出力列（3行目以降をクリア）
-Private Const HIDE_COLS As String = "AB:AC"         ' 非表示にする列（DELETE文のAB・AC列）
+Private Const SHEET_SETTING As String = "80_比較設定"
+Private Const SHEET_RESULT As String = "比較結果"
+Private Const SHEET_PROJECT As String = "91_ProjectM"
+Private Const SHEET_TEMPLATE As String = "93_TemplateID"
 
-Public Sub 絞込結果クリア()
+Private Const RESULT_FIRST_ROW As Long = 2      ' 比較結果シートの貼り付け開始行
+Private Const RESULT_COLS As String = "A:B"     ' 貼り付ける列（転記先項目名・転記先座標）
 
-    Dim WS As Worksheet
+' DBのテーブルに無い列（貼り付け後に非表示にする列の見出し）
+Private Const HIDE_HEADERS As String = "|list_key|list_tag_name|half|"
+
+Public Sub 新旧比較()
+
+    Dim Conn As Object
+    Dim Rs As Object
+    Dim WS_Set As Worksheet
+    Dim WS_Res As Worksheet
+    Dim DB_DSN As String
+    Dim EnvName As String
+    Dim InYear As String
+    Dim InHalf As String
+    Dim InProject As String
+    Dim InTemplate As String
+    Dim YearMonth As String
+    Dim ErrMsg As String
+    Dim SQL As String
     Dim LastRow As Long
+    Dim HitCount As Long
+    Dim ErrNo As Long
+    Dim ErrDesc As String
 
-    Set WS = ThisWorkbook.Worksheets(SHEET_84)
+    On Error GoTo ERR_HANDLER
 
-    ' フィルターの絞り込みを解除（フィルターボタン自体は残す）
-    If WS.FilterMode Then WS.ShowAllData
+    Set WS_Set = ThisWorkbook.Worksheets(SHEET_SETTING)
+    Set WS_Res = ThisWorkbook.Worksheets(SHEET_RESULT)
 
-    ' AB列・AC列を非表示（データが無くても行う）
-    WS.Range(HIDE_COLS).EntireColumn.Hidden = True
+    '==============================================================
+    ' 接続先判定
+    '==============================================================
+    Select Case ThisWorkbook.Worksheets("MENU").Range("AR3").Value
 
-    ' AC列3行目以降（M84 が出力した DELETE文）をクリア（値・罫線）
-    With WS.Range(SQL_OUT_COL & FIRST_ROW & ":" & SQL_OUT_COL & WS.Rows.Count)
-        .ClearContents
-        .Borders.LineStyle = xlNone
-    End With
+        Case 1
+            DB_DSN = "sihon-egdata-dev-postgresql"
+            EnvName = "開発"
 
-    ' 使用範囲の最終行（非表示の行・列も含めて確実にクリアするため）
-    With WS.UsedRange
+        Case 2
+            DB_DSN = "sihon-egdata-it-postgresql"
+            EnvName = "検証"
+
+        Case 3
+            DB_DSN = "sihon-egdata-stg-postgresql"
+            EnvName = "本番"
+
+        Case Else
+            MsgBox "接続先環境を選択してください。", vbExclamation, "入力エラー"
+            Exit Sub
+
+    End Select
+
+    '==============================================================
+    ' 本番環境の警告（本番のときだけ。「いいえ」なら終了）
+    '==============================================================
+    If Not 本番接続確認(EnvName) Then Exit Sub
+
+    '==============================================================
+    ' 80_比較設定 A2～D2 の取得とチェック
+    '==============================================================
+    InYear = Replace(StrConv(CellText(WS_Set.Range("A2")), vbNarrow), "年度", "")
+    InYear = Left$(Trim$(InYear), 4)
+    InHalf = CellText(WS_Set.Range("B2"))
+    InProject = CellText(WS_Set.Range("C2"))
+    InTemplate = CellText(WS_Set.Range("D2"))
+
+    If InYear = "" Then
+        ErrMsg = ErrMsg & "・A2 年度が未入力です。" & vbCrLf
+    ElseIf Not InYear Like "####" Then
+        ErrMsg = ErrMsg & "・A2 年度は「2026」のように4桁の数字で入力してください。" & vbCrLf
+    End If
+
+    Select Case InHalf
+        Case "上期": YearMonth = InYear & "/04"
+        Case "下期": YearMonth = InYear & "/10"
+        Case "":     ErrMsg = ErrMsg & "・B2 上期下期が未入力です。" & vbCrLf
+        Case Else:   ErrMsg = ErrMsg & "・B2 上期下期は「上期」か「下期」を選んでください。" & vbCrLf
+    End Select
+
+    If InProject = "" Then ErrMsg = ErrMsg & "・C2 プロジェクトIDが未入力です。" & vbCrLf
+    If InTemplate = "" Then ErrMsg = ErrMsg & "・D2 テンプレート名が未入力です。" & vbCrLf
+
+    If ErrMsg <> "" Then
+        MsgBox "比較条件に誤りがあります。" & vbCrLf & vbCrLf & ErrMsg, _
+               vbExclamation, "入力エラー"
+        GoTo FINALLY
+    End If
+
+    Application.ScreenUpdating = False
+    Application.StatusBar = "DBからデータを取得しています…（" & EnvName & "）"
+
+    '==============================================================
+    ' DB接続
+    '==============================================================
+    Set Conn = CreateObject("ADODB.Connection")
+    Conn.Open "DSN=" & DB_DSN
+
+    '==============================================================
+    ' 91_ProjectM（マッピング生成ツールと同じ処理）
+    '==============================================================
+    出力SQL結果 Conn, _
+        "select * from sihon_egdata_pg_table_project " & _
+        "order by project_id, years", _
+        SHEET_PROJECT
+
+    ' list_key（年度|上期下期|project_id）を最後の列の右に追加し、
+    ' list_key 順に並べ替える（80シートのプルダウンで使うため）
+    ProjectListKey追加 ThisWorkbook.Worksheets(SHEET_PROJECT)
+
+    シート仕上げ ThisWorkbook.Worksheets(SHEET_PROJECT)
+
+    '==============================================================
+    ' 93_TemplateID（マッピング生成ツールと同じ処理・全件）
+    '==============================================================
+    出力SQL結果 Conn, _
+        "select * " & _
+        "from sihon_egdata_pg_table_template " & _
+        "order by project_id, template_id", _
+        SHEET_TEMPLATE
+
+    シート仕上げ ThisWorkbook.Worksheets(SHEET_TEMPLATE)
+
+    '==============================================================
+    ' 転記先項目名・転記先座標の取得
+    '==============================================================
+    SQL = "select pf.item_name, pf.output_coordinate " & _
+          "from sihon_egdata_pg_table_postingfield pf " & _
+          "inner join sihon_egdata_pg_table_template t " & _
+          "on pf.project_id = t.project_id and pf.template_id = t.template_id " & _
+          "where pf.project_id = " & Q(InProject) & " " & _
+          "and t.template_name = " & Q(InTemplate) & " " & _
+          "and replace(left(cast(pf.years as varchar), 7), '-', '/') = " & Q(YearMonth) & " " & _
+          "order by pf.location_id, pf.output_item_id"
+
+    Set Rs = Conn.Execute(SQL)
+
+    '==============================================================
+    ' 比較結果シート：2行目以降をクリアして A2 に貼り付け
+    '==============================================================
+    If WS_Res.FilterMode Then WS_Res.ShowAllData
+
+    With WS_Res.UsedRange
         LastRow = .Row + .Rows.Count - 1
     End With
-    If LastRow < FIRST_ROW Then Exit Sub
+    If LastRow >= RESULT_FIRST_ROW Then
+        WS_Res.Range(WS_Res.Rows(RESULT_FIRST_ROW), WS_Res.Rows(LastRow)).ClearContents
+    End If
 
-    ' I～Z列の3行目以降をクリア（値・罫線）
-    With WS.Range(CLEAR_FIRST_COL & FIRST_ROW & ":" & CLEAR_LAST_COL & LastRow)
-        .ClearContents
-        .Borders.LineStyle = xlNone
+    ' 値は文字列として貼る（座標や先頭0の値が数値・日付に変わらないように）
+    WS_Res.Range(Replace(RESULT_COLS, ":", RESULT_FIRST_ROW & ":") & WS_Res.Rows.Count).NumberFormat = "@"
+
+    If Not Rs.EOF Then
+        WS_Res.Range("A" & RESULT_FIRST_ROW).CopyFromRecordset Rs
+    End If
+
+    Rs.Close
+    Set Rs = Nothing
+    Conn.Close
+    Set Conn = Nothing
+
+    HitCount = Application.WorksheetFunction.CountA( _
+                   WS_Res.Range("A" & RESULT_FIRST_ROW & ":A" & WS_Res.Rows.Count))
+
+    参照シート非表示
+
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+
+    '==============================================================
+    ' 完了メッセージ
+    '==============================================================
+    If HitCount = 0 Then
+        MsgBox "該当する転記先項目がありませんでした。" & vbCrLf & vbCrLf & _
+               "接続先：" & EnvName & vbCrLf & _
+               "年度：" & InYear & "　上期下期：" & InHalf & "（" & YearMonth & "）" & vbCrLf & _
+               "プロジェクトID：" & InProject & vbCrLf & _
+               "テンプレート名：" & InTemplate, _
+               vbExclamation, "完了"
+    Else
+        MsgBox "新旧比較データの取得が完了しました。" & vbCrLf & vbCrLf & _
+               "接続先：" & EnvName & vbCrLf & _
+               "年度：" & InYear & "　上期下期：" & InHalf & "（" & YearMonth & "）" & vbCrLf & _
+               "プロジェクトID：" & InProject & vbCrLf & _
+               "テンプレート名：" & InTemplate & vbCrLf & vbCrLf & _
+               "取得件数：" & HitCount & "件", _
+               vbInformation, "完了"
+    End If
+
+FINALLY:
+    Set WS_Set = Nothing
+    Set WS_Res = Nothing
+    Exit Sub
+
+ERR_HANDLER:
+
+    ' On Error Resume Next でErrが消えるため、先に退避する
+    ErrNo = Err.Number
+    ErrDesc = Err.Description
+
+    On Error Resume Next
+
+    If Not Rs Is Nothing Then
+        If Rs.State <> 0 Then Rs.Close
+    End If
+
+    If Not Conn Is Nothing Then
+        If Conn.State <> 0 Then Conn.Close
+    End If
+
+    Set Rs = Nothing
+    Set Conn = Nothing
+    Set WS_Set = Nothing
+    Set WS_Res = Nothing
+
+    ' エラーで途中終了した場合も、91以降のシートは非表示にしておく
+    参照シート非表示
+
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+
+    MsgBox ErrNo & vbCrLf & ErrDesc, vbExclamation, "エラー"
+
+End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' SQL の文字列リテラル（' を '' にして ' で囲む）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function Q(ByVal S As String) As String
+    Q = "'" & Replace(S, "'", "''") & "'"
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' セルの値を文字列で取得（エラー値は空、前後の空白は除く）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function CellText(ByVal Cell As Range) As String
+    If IsError(Cell.Value) Then
+        CellText = ""
+    Else
+        CellText = Trim$(CStr(Cell.Value))
+    End If
+End Function
+
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' SQL結果出力
+'   フィルター解除 → クリア → 見出し・データ貼り付け
+'   （フィルター設定・列の非表示は シート仕上げ で行う）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub 出力SQL結果( _
+    ByVal Conn As Object, _
+    ByVal SQL As String, _
+    ByVal SheetName As String)
+
+    Dim Rs As Object
+    Dim WS As Worksheet
+    Dim i As Long
+
+    Set WS = Worksheets(SheetName)
+
+    シートクリア WS
+
+    Set Rs = Conn.Execute(SQL)
+
+    For i = 0 To Rs.Fields.Count - 1
+        WS.Cells(1, i + 1).Value = Rs.Fields(i).Name
+    Next i
+
+    If Not Rs.EOF Then
+        WS.Range("A2").CopyFromRecordset Rs
+    End If
+
+    Rs.Close
+
+    Set Rs = Nothing
+    Set WS = Nothing
+
+End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 91以降のシートを非表示
+'   シート名が「数字2桁_」で始まり、その数字が91以上のシートが対象
+'   （91_ProjectM、92_LocationID、93_TemplateID、94_InputItemID、
+'     95_mappingID、96_ColorCode など。今後追加した97以降も対象）
+'   通常の非表示（xlSheetHidden）なので、シート見出しの右クリック
+'   →「再表示」で表示できる
+'   ※非表示のシートでもプルダウン（入力規則）の参照は動く
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub 参照シート非表示()
+
+    Dim SH As Worksheet
+
+    For Each SH In ThisWorkbook.Worksheets
+        If SH.Name Like "##_*" Then
+            If CLng(Left$(SH.Name, 2)) >= 91 Then
+                If SH.Visible = xlSheetVisible Then SH.Visible = xlSheetHidden
+            End If
+        End If
+    Next SH
+
+End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' ProjectListKey追加（91_ProjectM 用）
+'   見出しの最終列の右に、行ごとに次の2列を追加する
+'     F列 list_key：「年度|上期下期|project_id」
+'                   例）2026|下期|PJ50000108　／　2026||PJ50000200
+'     G列 half    ：上期下期（上期／下期／空）
+'       年度　　：years の先頭4桁（日付型なら年）
+'       上期下期：project_name に「上期」があれば「上期」、
+'                 「下期」があれば「下期」、どちらも無ければ空
+'   書いたあと、list_key → years の順に並べ替える
+'   ※list_key・half は HIDE_HEADERS に含まれるため、シート仕上げで列が非表示になる
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub ProjectListKey追加(WS As Worksheet)
+
+    Dim LastCol As Long
+    Dim LastRow As Long
+    Dim ColPID As Long
+    Dim ColName As Long
+    Dim ColYears As Long
+    Dim KeyCol As Long
+    Dim C As Long
+    Dim R As Long
+    Dim H As String
+    Dim PID As Variant
+    Dim PName As Variant
+    Dim V As Variant
+    Dim YYYY As String
+    Dim Half As String
+    Dim Data As Variant
+    Dim OutArr() As Variant
+
+    LastCol = WS.Cells(1, WS.Columns.Count).End(xlToLeft).Column
+
+    ' 見出し名で列を探す（列の並びが変わっても動くように）
+    For C = 1 To LastCol
+        H = LCase$(Trim$(CStr(WS.Cells(1, C).Value)))
+        Select Case H
+            Case "project_id":   ColPID = C
+            Case "project_name": ColName = C
+            Case "years":        ColYears = C
+            Case "list_key":     KeyCol = C
+        End Select
+    Next C
+
+    If ColPID = 0 Or ColName = 0 Or ColYears = 0 Then
+        Err.Raise vbObjectError + 910, , _
+            "91_ProjectM に project_id・project_name・years の列が見つかりません。"
+    End If
+
+    If KeyCol = 0 Then KeyCol = LastCol + 1
+
+    WS.Cells(1, KeyCol).Value = "list_key"
+    WS.Cells(1, KeyCol + 1).Value = "half"
+
+    LastRow = WS.Cells(WS.Rows.Count, ColPID).End(xlUp).Row
+    If LastRow < 2 Then Exit Sub
+
+    ' まとめて読み、まとめて書く（行数が多くても速く終わるように）
+    Data = WS.Range(WS.Cells(2, 1), WS.Cells(LastRow, LastCol)).Value
+
+    ReDim OutArr(1 To LastRow - 1, 1 To 2)     ' 1：list_key　2：half
+
+    For R = 1 To LastRow - 1
+
+        PID = Data(R, ColPID)
+        PName = Data(R, ColName)
+        V = Data(R, ColYears)
+
+        OutArr(R, 1) = ""
+        OutArr(R, 2) = ""
+
+        If IsError(PID) Or IsEmpty(PID) Then GoTo NEXT_R
+
+        ' 年度
+        YYYY = ""
+        If Not IsError(V) And Not IsEmpty(V) Then
+            If VarType(V) = vbDate Then
+                YYYY = CStr(Year(V))
+            Else
+                YYYY = Left$(Trim$(CStr(V)), 4)
+            End If
+        End If
+
+        ' 上期下期
+        Half = ""
+        If Not IsError(PName) Then
+            If InStr(1, CStr(PName), "上期", vbBinaryCompare) > 0 Then
+                Half = "上期"
+            ElseIf InStr(1, CStr(PName), "下期", vbBinaryCompare) > 0 Then
+                Half = "下期"
+            End If
+        End If
+
+        OutArr(R, 1) = YYYY & "|" & Half & "|" & Trim$(CStr(PID))
+        OutArr(R, 2) = Half
+
+NEXT_R:
+    Next R
+
+    ' 文字列として書く（「2026|…」が数値・日付に変わらないように）
+    With WS.Range(WS.Cells(2, KeyCol), WS.Cells(LastRow, KeyCol + 1))
+        .NumberFormat = "@"
+        .Value = OutArr
+    End With
+
+    '--------------------------------------------------------------
+    ' list_key → years の順に並べ替える（half 列も一緒に動く）
+    '   80シートの入力規則（OFFSET＋MATCH＋COUNTIF）で
+    '   「2026|*」「2026|下期|*」の行をまとめて切り出すため、
+    '   同じ年度・上期下期の行が続くようにする
+    '--------------------------------------------------------------
+    With WS.Sort
+        .SortFields.Clear
+        .SortFields.Add Key:=WS.Range(WS.Cells(2, KeyCol), WS.Cells(LastRow, KeyCol)), _
+                        SortOn:=xlSortOnValues, Order:=xlAscending, DataOption:=xlSortNormal
+        .SortFields.Add Key:=WS.Range(WS.Cells(2, ColYears), WS.Cells(LastRow, ColYears)), _
+                        SortOn:=xlSortOnValues, Order:=xlAscending, DataOption:=xlSortNormal
+        .SetRange WS.Range(WS.Cells(1, 1), WS.Cells(LastRow, KeyCol + 1))
+        .Header = xlYes
+        .MatchCase = False
+        .Orientation = xlTopToBottom
+        .Apply
+        .SortFields.Clear
     End With
 
 End Sub
+
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' シートクリア
+'   フィルター解除 → 非表示の行・列を再表示 → 見出し行と2行目以降をクリア
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub シートクリア(WS As Worksheet)
+
+    ' フィルター解除（絞り込み中なら全件表示に戻してから外す）
+    If WS.AutoFilterMode Then
+        If WS.FilterMode Then WS.ShowAllData
+        WS.AutoFilterMode = False
+    End If
+
+    ' 非表示の行・列を再表示（前回非表示にした list_key 列など）
+    WS.Columns.Hidden = False
+    WS.Rows.Hidden = False
+
+    ' 見出し行（取得結果で書き直す）
+    '   列数が減った場合に前回の色が残らないよう、背景色も消す
+    WS.Rows(1).ClearContents
+    WS.Rows(1).Interior.Pattern = xlNone
+
+    ' 2行目以降
+    WS.Range(WS.Rows(2), WS.Rows(WS.Rows.Count)).ClearContents
+
+End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' シート仕上げ
+'   見出し太字・列幅調整 → フィルター設定 → テーブルに無い列を非表示
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub シート仕上げ(WS As Worksheet)
+
+    Dim LastCol As Long
+    Dim LastRow As Long
+    Dim LastCell As Range
+    Dim C As Long
+    Dim H As String
+
+    LastCol = WS.Cells(1, WS.Columns.Count).End(xlToLeft).Column
+
+    If Trim(CStr(WS.Cells(1, LastCol).Value)) = "" Then Exit Sub
+
+    Set LastCell = WS.Cells.Find(What:="*", LookIn:=xlFormulas, _
+                                 SearchOrder:=xlByRows, SearchDirection:=xlPrevious)
+
+    If LastCell Is Nothing Then
+        LastRow = 1
+    Else
+        LastRow = LastCell.Row
+    End If
+
+    ' 見出し：太字・背景色 #9BC2E6（見出しのある列だけ）
+    WS.Rows(1).Font.Bold = True
+    WS.Range(WS.Cells(1, 1), WS.Cells(1, LastCol)).Interior.Color = RGB(&H9B, &HC2, &HE6)
+
+    WS.Columns.AutoFit
+
+    ' フィルター設定（見出し行～最終行）
+    WS.Range(WS.Cells(1, 1), WS.Cells(LastRow, LastCol)).AutoFilter
+
+    ' DBのテーブルに無い列を非表示
+    For C = 1 To LastCol
+        H = "|" & LCase$(Trim$(CStr(WS.Cells(1, C).Value))) & "|"
+        If InStr(HIDE_HEADERS, H) > 0 Then
+            WS.Columns(C).Hidden = True
+        End If
+    Next C
+
+End Sub
+
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 本番環境の接続確認（このモジュール専用：Private）
+'   本番のときだけ警告を出す（開発・検証は何も出さずに True）
+'   「はい」なら True、「いいえ」なら False
+'   ボタンの初期選択は「いいえ」（Enter の押し続けで実行されないように）
+'   ※各モジュールに Private で持たせるので、他のモジュールに同じ名前が
+'     あっても名前の重複エラーにならない
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 本番接続確認(ByVal EnvName As String) As Boolean
+
+    If EnvName <> "本番" Then
+        本番接続確認 = True
+        Exit Function
+    End If
+
+    本番接続確認 = (MsgBox( _
+        "本番環境DBに接続しますが宜しいですか？" & vbCrLf & vbCrLf & _
+        "実行した更新・削除処理は即座に本番データへ反映され、元に戻すことはできません。" & vbCrLf & _
+        "操作内容を十分に確認したうえで実行してください。", _
+        vbYesNo + vbExclamation + vbDefaultButton2, _
+        "本番環境への接続") = vbYes)
+
+End Function
 '==================================================================
 ' ここまで
 '==================================================================
