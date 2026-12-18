@@ -9,9 +9,8 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・転記先項目の絞り込みに「1件目の location_id の行だけ」の条件を追加
-'    （project_id → location_id → output_item_id で並べた1件目と同じ
-'      project_id・location_id の行だけを取る。並びは output_item_id 順）
+'  ・10_比較結果確認に貼り付けた範囲（A～B列）に罫線を引く
+'    （貼り付け前に2行目以降の値と罫線を消すので、前回の罫線は残らない）
 '  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -62,7 +61,8 @@
 '             並べた1件目と同じ project_id・location_id の行だけに絞る
 '             （1件目の事業所の項目だけを取る）
 '       並び：output_item_id
-'  5. 10_比較結果確認シートの2行目以降をクリアし、A2 から貼り付け（文字列として）
+'  5. 10_比較結果確認シートの2行目以降をクリア（値・罫線）し、A2 から貼り付け（文字列として）
+'     貼り付けた範囲（A～B列）に罫線を引く
 '  6. 件数を表示。91以降のシートは非表示に戻す
 '
 '【注意】
@@ -264,14 +264,20 @@ Public Sub 新旧比較()
         LastRow = .Row + .Rows.Count - 1
     End With
     If LastRow >= RESULT_FIRST_ROW Then
-        WS_Res.Range(WS_Res.Rows(RESULT_FIRST_ROW), WS_Res.Rows(LastRow)).ClearContents
+        ' 値と罫線を消す（前回の罫線が残らないように）
+        With WS_Res.Range(WS_Res.Rows(RESULT_FIRST_ROW), WS_Res.Rows(LastRow))
+            .ClearContents
+            .Borders.LineStyle = xlNone
+        End With
     End If
 
     ' 値は文字列として貼る（座標や先頭0の値が数値・日付に変わらないように）
     WS_Res.Range(Replace(RESULT_COLS, ":", RESULT_FIRST_ROW & ":") & WS_Res.Rows.Count).NumberFormat = "@"
 
+    ' 貼り付けた件数（項目名が空の行も数えるため、CopyFromRecordset の戻り値を使う）
+    HitCount = 0
     If Not Rs.EOF Then
-        WS_Res.Range("A" & RESULT_FIRST_ROW).CopyFromRecordset Rs
+        HitCount = WS_Res.Range("A" & RESULT_FIRST_ROW).CopyFromRecordset(Rs)
     End If
 
     Rs.Close
@@ -279,8 +285,14 @@ Public Sub 新旧比較()
     Conn.Close
     Set Conn = Nothing
 
-    HitCount = Application.WorksheetFunction.CountA( _
-                   WS_Res.Range("A" & RESULT_FIRST_ROW & ":A" & WS_Res.Rows.Count))
+    ' 貼り付けた範囲（A～B列）に罫線を引く
+    If HitCount > 0 Then
+        With WS_Res.Range("A" & RESULT_FIRST_ROW & ":B" & (RESULT_FIRST_ROW + HitCount - 1)).Borders
+            .LineStyle = xlContinuous
+            .Weight = xlThin
+            .ColorIndex = xlAutomatic
+        End With
+    End If
 
     参照シート非表示
 
