@@ -7,10 +7,11 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・変更（UPDATE）・削除（DELETE）の条件から years（12か月）を外した
-'    条件は (project_id, template_id) と item_name（A列）だけ。全事業所・全月の行が対象
-'    ※追加（INSERT）は12か月分の行を作るため、今までどおり年月を使う
-'  ・削除確認のメッセージも「全事業所・全月の行が対象」に変更
+'  ・削除（DELETE）で、転記先項目マスタに加えて、その項目の ID を使っているマッピングも
+'    行ごと削除する SQL を作る（H列に ①マッピング削除 ②転記先項目マスタ削除 の2文を改行でつなぐ）
+'    マッピングの条件：(project_id, template_id) と、output_item_id1～10 のどれかが
+'    削除する転記先項目の ID（SQL の中で転記先項目マスタから引く）
+'  ・削除確認・完了メッセージにマッピングの削除を追記
 '  ・M81_新Excel調査票差し替え の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -57,8 +58,14 @@
 '     ・変更（UPDATE）：
 '         条件 (project_id, template_id)＝対象プロジェクトとそのテンプレート、item_name＝A列（years は指定しない。全事業所・全月）
 '         item_name を E列にする。F列が入っていれば output_coordinate も F列にする
-'     ・削除（DELETE）：
-'         条件 (project_id, template_id)＝対象プロジェクトとそのテンプレート、item_name＝A列（years は指定しない。全事業所・全月）
+'     ・削除（DELETE）：2文を改行でつないで書く（①→②の順に実行する）
+'         ① マッピング（sihon_egdata_pg_table_mapping）を行ごと削除
+'            条件 (project_id, template_id)＝対象プロジェクトとそのテンプレート、
+'                 output_item_id1～10 のどれかが、②で削除する転記先項目の ID と一致
+'                 （ID は転記先項目マスタから SQL の中で引く）
+'            ※1行に他の転記先項目も入っているマッピングも、行ごと削除される
+'         ② 転記先項目マスタを削除
+'            条件 (project_id, template_id)＝対象プロジェクトとそのテンプレート、item_name＝A列（years は指定しない。全事業所・全月）
 '     ・追加（INSERT）：
 '         対象プロジェクトの全事業所（92_LocationID）× 12か月 に1行ずつ登録する
 '         その他の列は、同じ project_id・template_id・location_id・年月の既存レコード
@@ -73,7 +80,8 @@
 '【注意】
 '  ・SQL を作るだけで、DBは変更しない（実行は次の段階で追加する）
 '  ・80ボタンを押したあとに 80_比較設定の A2～D2 を変えた場合は、80ボタンを押し直してから使う
-'  ・削除しても、その転記先項目を参照しているマッピング（output_item_id1～10）は残る
+'  ・削除では、その転記先項目を参照しているマッピング（output_item_id1～10）も行ごと削除する
+'    実行時は①マッピング → ②転記先項目マスタ の順で、同じトランザクションにすること
 '==================================================================
 ' ここから（標準モジュール M81_新Excel調査票差し替え に貼り付け）
 '==================================================================
@@ -87,6 +95,12 @@ Private Const SHEET_TEMPLATE As String = "93_TemplateID"
 Private Const SHEET_OUTPUT_ID As String = "94_outputItemID"
 
 Private Const TBL_POSTING As String = "sihon_egdata_pg_table_postingfield"
+Private Const TBL_MAPPING As String = "sihon_egdata_pg_table_mapping"
+
+' マッピングの転記先項目IDの列（削除する項目の ID がどれかに入っていれば、マッピングを行ごと削除）
+Private Const MAPPING_OUTPUT_COLS As String = _
+    "m.output_item_id1, m.output_item_id2, m.output_item_id3, m.output_item_id4, m.output_item_id5, " & _
+    "m.output_item_id6, m.output_item_id7, m.output_item_id8, m.output_item_id9, m.output_item_id10"
 
 ' 10_比較結果確認の列
 Private Const RESULT_FIRST_ROW As Long = 2
@@ -334,7 +348,7 @@ Public Sub 新Excel調査票差し替え実行()
     ' ② 削除確認（初期選択は「いいえ」）
     '==============================================================
     If DeleteCount > 0 Then
-        Ans = MsgBox("次の転記先項目を削除します。宜しいですか？" & vbCrLf & _
+        Ans = MsgBox("次の転記先項目と、その項目を使っているマッピング（行ごと）を削除します。宜しいですか？" & vbCrLf & _
                      "（プロジェクトID：" & ProjectLabel & vbCrLf & "　テンプレート名：" & InTemplate & vbCrLf & _
                      "　全事業所・全月の行が対象）" & vbCrLf & vbCrLf & _
                      DeleteList, _
@@ -370,8 +384,20 @@ Public Sub 新Excel調査票差し替え実行()
                 OutArr(R, 1) = SQL
 
             Case KIND_DELETE
-                OutArr(R, 1) = "delete from " & TBL_POSTING & " " & CondPT & _
-                               " and item_name = " & Q(OldName) & ";"
+                ' ① マッピングを行ごと削除（先に実行する。転記先項目を先に消すと ID が引けなくなる）
+                '    output_item_id1～10 のどれかに、削除する転記先項目の ID が入っている行
+                '    ID は転記先項目マスタから SQL の中で引く（事業所・月ごとに ID が違うため）
+                ' ② 転記先項目マスタを削除
+                '    H列には ①②を改行でつないで書く（実行時は同じトランザクションで①→②の順）
+                OutArr(R, 1) = _
+                    "delete from " & TBL_MAPPING & " m " & _
+                    "where (m.project_id, m.template_id) in (" & ProjTplList & ") " & _
+                    "and exists (select 1 from " & TBL_POSTING & " p " & _
+                    "where (p.project_id, p.template_id) in (" & ProjTplList & ") " & _
+                    "and p.item_name = " & Q(OldName) & " " & _
+                    "and p.output_item_id in (" & MAPPING_OUTPUT_COLS & "));" & vbLf & _
+                    "delete from " & TBL_POSTING & " " & CondPT & _
+                    " and item_name = " & Q(OldName) & ";"
 
             Case KIND_ADD
                 ' この行の転記先項目IDは IdNumber＋1 から（事業所×年月の順）
@@ -416,7 +442,7 @@ Public Sub 新Excel調査票差し替え実行()
           "対象年月：" & InYear & "/04～" & (CLng(InYear) + 1) & "/03" & vbCrLf & vbCrLf & _
           "追加（INSERT）：" & AddCount & "件" & vbCrLf & _
           "変更（UPDATE）：" & ChangeCount & "件" & vbCrLf & _
-          "削除（DELETE）：" & DeleteCount & "件" & vbCrLf & vbCrLf & _
+          "削除（DELETE）：" & DeleteCount & "件（マッピング → 転記先項目マスタの2文）" & vbCrLf & vbCrLf & _
           "SQL は 10_比較結果確認の " & SQL_COL & "列に書きました。"
     If AddCount > 0 Then
         SQL = SQL & vbCrLf & vbCrLf & _
