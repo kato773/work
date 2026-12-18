@@ -9,10 +9,9 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・結果の貼り付け先を「10_比較結果確認」シートに変更
-'  ・80_比較設定の C2 プロジェクトIDを任意入力に変更
-'    （A2 年度・B2 上期下期・D2 テンプレート名は必須。C2 が空欄ならプロジェクトで絞らない）
-'  ・C2 空欄で複数プロジェクトが出る場合に備え、並びを project_id → location_id → output_item_id に
+'  ・転記先項目の絞り込みに「1件目の location_id の行だけ」の条件を追加
+'    （project_id → location_id → output_item_id で並べた1件目と同じ
+'      project_id・location_id の行だけを取る。並びは output_item_id 順）
 '  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -59,7 +58,10 @@
 '             years ＝ 上期なら「A2/04」、下期なら「A2/10」
 '               （years が 2026/04・2026/04/01・2026-04-01 のどの形でも一致するよう、
 '                 先頭7文字の「-」を「/」に置き換えて比べる）
-'       並び：project_id → location_id → output_item_id
+'             さらに、上の条件の結果を project_id → location_id → output_item_id で
+'             並べた1件目と同じ project_id・location_id の行だけに絞る
+'             （1件目の事業所の項目だけを取る）
+'       並び：output_item_id
 '  5. 10_比較結果確認シートの2行目以降をクリアし、A2 から貼り付け（文字列として）
 '  6. 件数を表示。91以降のシートは非表示に戻す
 '
@@ -227,14 +229,29 @@ Public Sub 新旧比較()
     '==============================================================
     ' 転記先項目名・転記先座標の取得
     '==============================================================
-    SQL = "select pf.item_name, pf.output_coordinate " & _
-          "from sihon_egdata_pg_table_postingfield pf " & _
-          "inner join sihon_egdata_pg_table_template t " & _
-          "on pf.project_id = t.project_id and pf.template_id = t.template_id " & _
-          "where t.template_name = " & Q(InTemplate) & " " & _
-          ProjectCond & _
-          "and replace(left(cast(pf.years as varchar), 7), '-', '/') = " & Q(YearMonth) & " " & _
-          "order by pf.project_id, pf.location_id, pf.output_item_id"
+    '   base     ：年度・上期下期・テンプレート名（・プロジェクトID）で絞った転記先項目
+    '   first_row：base を project_id → location_id → output_item_id で並べた1件目
+    '   1件目と同じ project_id・location_id の行だけを取り出す
+    '   （location_id が空（NULL）でも一致するよう is not distinct from で比べる）
+    SQL = "with base as (" & _
+            "select pf.project_id, pf.location_id, pf.output_item_id, " & _
+            "pf.item_name, pf.output_coordinate " & _
+            "from sihon_egdata_pg_table_postingfield pf " & _
+            "inner join sihon_egdata_pg_table_template t " & _
+            "on pf.project_id = t.project_id and pf.template_id = t.template_id " & _
+            "where t.template_name = " & Q(InTemplate) & " " & _
+            ProjectCond & _
+            "and replace(left(cast(pf.years as varchar), 7), '-', '/') = " & Q(YearMonth) & _
+          "), first_row as (" & _
+            "select project_id, location_id from base " & _
+            "order by project_id, location_id, output_item_id limit 1" & _
+          ") " & _
+          "select b.item_name, b.output_coordinate " & _
+          "from base b " & _
+          "inner join first_row f " & _
+          "on b.project_id = f.project_id " & _
+          "and b.location_id is not distinct from f.location_id " & _
+          "order by b.output_item_id"
 
     Set Rs = Conn.Execute(SQL)
 
