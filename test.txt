@@ -8,6 +8,11 @@
 '      比較結果シートの A2 から貼り付ける
 '==================================================================
 '
+'【今回の変更】
+'  ・最初に、使うシート（MENU・80_比較設定・比較結果・91_ProjectM・93_TemplateID）が
+'    あるか確認し、無いシート名とブック内のシート名一覧をメッセージに出すようにした
+'  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
+'
 '【設定手順】
 '  手順1　標準モジュールを追加してコードを貼り付ける
 '    1. Alt＋F11 で VBE を開く
@@ -97,6 +102,19 @@ Public Sub 新旧比較()
     Dim ErrDesc As String
 
     On Error GoTo ERR_HANDLER
+
+    '==============================================================
+    ' 使うシートがあるか確認（無いと「インデックスが有効範囲にありません」になるため）
+    '==============================================================
+    ErrMsg = シート不足一覧(Array("MENU", SHEET_SETTING, SHEET_RESULT, SHEET_PROJECT, SHEET_TEMPLATE))
+    If ErrMsg <> "" Then
+        MsgBox "次のシートが見つかりません。" & vbCrLf & _
+               "シート名（前後の空白・全角半角も含む）を確認してください。" & vbCrLf & vbCrLf & _
+               ErrMsg & vbCrLf & _
+               "このブックのシート：" & vbCrLf & シート名一覧(), _
+               vbExclamation, "シートエラー"
+        Exit Sub
+    End If
 
     Set WS_Set = ThisWorkbook.Worksheets(SHEET_SETTING)
     Set WS_Res = ThisWorkbook.Worksheets(SHEET_RESULT)
@@ -297,6 +315,47 @@ ERR_HANDLER:
 End Sub
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 無いシートの一覧（すべてあれば空文字）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function シート不足一覧(ByVal Names As Variant) As String
+
+    Dim N As Variant
+    Dim SH As Worksheet
+    Dim Found As Boolean
+    Dim Msg As String
+
+    For Each N In Names
+        Found = False
+        For Each SH In ThisWorkbook.Worksheets
+            If SH.Name = CStr(N) Then
+                Found = True
+                Exit For
+            End If
+        Next SH
+        If Not Found Then Msg = Msg & "・" & CStr(N) & vbCrLf
+    Next N
+
+    シート不足一覧 = Msg
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' このブックのシート名一覧（メッセージ用。「」で囲んで空白も見えるように）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function シート名一覧() As String
+
+    Dim SH As Worksheet
+    Dim Msg As String
+
+    For Each SH In ThisWorkbook.Worksheets
+        Msg = Msg & "「" & SH.Name & "」" & vbCrLf
+    Next SH
+
+    シート名一覧 = Msg
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 ' SQL の文字列リテラル（' を '' にして ' で囲む）
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 Private Function Q(ByVal S As String) As String
@@ -329,7 +388,7 @@ Private Sub 出力SQL結果( _
     Dim WS As Worksheet
     Dim i As Long
 
-    Set WS = Worksheets(SheetName)
+    Set WS = ThisWorkbook.Worksheets(SheetName)
 
     シートクリア WS
 
