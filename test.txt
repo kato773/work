@@ -11,6 +11,7 @@
 '【今回の変更】
 '  ・10_比較結果確認の罫線を、貼り付けた行の下に10行分追加で引く（A～F列）
 '    （Const EXTRA_BORDER_ROWS ＝ 10。0件のときも10行分引く。色は付けない）
+'  ・一次判定が「確認必要：一致する項目名なし」の行は、D列 処理分類を「削除」から「変更」に変更
 '  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -94,8 +95,8 @@ Private Const MSG_COORD_CHANGE As String = "更新必要：項目名変更無し
 Private Const MSG_NOT_FOUND As String = "確認必要：一致する項目名なし"
 
 ' 10_比較結果確認 D列の処理分類
-Private Const KIND_CHANGE As String = "変更"     ' 更新必要（座標変更）のとき
-Private Const KIND_DELETE As String = "削除"     ' 確認必要（一致する項目名なし）のとき
+Private Const KIND_CHANGE As String = "変更"     ' 更新必要（座標変更）・確認必要（一致する項目名なし）のとき
+Private Const KIND_DELETE As String = "削除"     ' （今は未使用。削除の判定を作るときに使う）
 Private Const NEW_COORD_COL As String = "D"     ' 新転記先座標の列名（F列に「D」＋新Excel調査票の行を書く）
 
 Private Const RESULT_FIRST_ROW As Long = 2      ' 10_比較結果確認シートの貼り付け開始行
@@ -445,7 +446,7 @@ End Sub
 '     ・見つかり、その行番号＝B列（転記先座標）の行番号 → C「更新不要：項目名、座標変更無し」　D～F 空欄
 '     ・見つかったが、行番号が違う                     → C「更新必要：項目名変更無し、座標変更あり」
 '                                                        D「変更」　E 新Excel調査票の項目名　F「D」＋行（例：D15）
-'     ・見つからない（項目名が空の行も含む）           → C「確認必要：一致する項目名なし」　D「削除」
+'     ・見つからない（項目名が空の行も含む）           → C「確認必要：一致する項目名なし」　D「変更」（E列のプルダウンで新しい項目名を選ぶ想定）
 '   ※項目名は 比較用項目名 で揃えてから完全一致で比べる
 '     （スペース・改行を取り除き、英数字・記号・スペースの全角を半角に揃える。大文字・小文字は区別する）
 '     照合だけに使い、10_比較結果確認・新Excel調査票の文字は書き換えない（E列にはセルの文字のまま書く）
@@ -510,9 +511,9 @@ Private Sub 新調査票照合(ByVal WS_Res As Worksheet, ByVal WS_New As Worksh
 
     For R = 1 To HitCount
 
-        ' 一致する項目名が見つからなければ「確認必要」「削除」のまま（項目名が空の行も含む）
+        ' 一致する項目名が見つからなければ「確認必要」「変更」のまま（項目名が空の行も含む）
         OutArr(R, 1) = MSG_NOT_FOUND
-        OutArr(R, 2) = KIND_DELETE
+        OutArr(R, 2) = KIND_CHANGE
         OutArr(R, 3) = ""
         OutArr(R, 4) = ""
 
