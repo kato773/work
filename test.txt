@@ -9,11 +9,13 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・項目名を照合するとき、表記ゆれを揃えてから比べるようにした（比較用項目名）
-'      スペース（半角・全角）・タブ・セル内改行を取り除く（途中のスペースも）
-'      英数字・記号の全角を半角に揃える（（ｋＷｈ）→(kWh) など）
-'      −‐― は - に、〜 は ~ に揃える
-'    ※照合に使うだけで、シートの文字は書き換えない。大文字・小文字は区別する
+'  ・C列を「一次判定」とし、C1 に見出し「一次判定」を設定
+'  ・一次判定で行に色を付ける（A～E列）
+'      更新不要 → グレーアウト（背景グレー #D9D9D9・文字グレー #808080）
+'      更新必要 → 背景黄色
+'  ・罫線を A～E列に引く
+'  ・色付け・罫線の最終列は Const TABLE_LAST_COL（今は "E"）。列を増やしたらここを直す
+'  ・貼り付け前に2行目以降の値・罫線・色を消す（前回の色が残らない）
 '  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -66,7 +68,8 @@
 '             （1件目の事業所の項目だけを取る）
 '       並び：output_item_id
 '  5. 10_比較結果確認シートの2行目以降をクリア（値・罫線）し、A2 から貼り付け（文字列として）
-'     新Excel調査票の A列と照合して C列に判定、D列に新しい座標を書き、A～D列に罫線を引く
+'     新Excel調査票の A列と照合して C列に一次判定、D列に新しい座標を書き、
+'     A～E列に罫線を引いて、一次判定で行に色を付ける（更新不要：グレー／更新必要：黄色）
 '     B1 に見出しを設定（上期 →「転記先座標(4月)」／下期 →「転記先座標(10月)」）
 '  6. 件数を表示。91以降のシートは非表示に戻す
 '
@@ -92,6 +95,13 @@ Private Const NEW_COORD_COL As String = "D"     ' 更新必要のとき、新し
 
 Private Const RESULT_FIRST_ROW As Long = 2      ' 10_比較結果確認シートの貼り付け開始行
 Private Const RESULT_COLS As String = "A:B"     ' 貼り付ける列（転記先項目名・転記先座標）
+Private Const TABLE_LAST_COL As String = "E"    ' 罫線・色付けの最終列（列を増やしたらここを直す）
+
+' 一次判定（C列）での行の色
+'   更新不要：グレー（背景 #D9D9D9、文字 #808080）／更新必要：黄色（背景 #FFFF00）
+Private Const COLOR_NO_CHANGE_BACK As Long = &HD9D9D9      ' RGB(217,217,217)
+Private Const COLOR_NO_CHANGE_FONT As Long = &H808080      ' RGB(128,128,128)
+Private Const COLOR_CHANGE_BACK As Long = &HFFFF&          ' RGB(255,255,0)（VBA の色は BGR の順）
 
 ' DBのテーブルに無い列（貼り付け後に非表示にする列の見出し）
 Private Const HIDE_HEADERS As String = "|list_key|list_tag_name|half|"
@@ -277,10 +287,12 @@ Public Sub 新旧比較()
         LastRow = .Row + .Rows.Count - 1
     End With
     If LastRow >= RESULT_FIRST_ROW Then
-        ' 値と罫線を消す（前回の罫線が残らないように）
+        ' 値・罫線・色を消す（前回の罫線や色が残らないように）
         With WS_Res.Range(WS_Res.Rows(RESULT_FIRST_ROW), WS_Res.Rows(LastRow))
             .ClearContents
             .Borders.LineStyle = xlNone
+            .Interior.Pattern = xlNone
+            .Font.ColorIndex = xlAutomatic
         End With
     End If
 
@@ -290,6 +302,9 @@ Public Sub 新旧比較()
     Else
         WS_Res.Range("B1").Value = "転記先座標(10月)"
     End If
+
+    ' C1 の見出し（C列は一次判定）
+    WS_Res.Range("C1").Value = "一次判定"
 
     ' 値は文字列として貼る（座標や先頭0の値が数値・日付に変わらないように）
     WS_Res.Range(Replace(RESULT_COLS, ":", RESULT_FIRST_ROW & ":") & WS_Res.Rows.Count).NumberFormat = "@"
@@ -310,13 +325,15 @@ Public Sub 新旧比較()
         新調査票照合 WS_Res, ThisWorkbook.Worksheets(SHEET_NEW), HitCount, NoChangeCount, CoordChangeCount
     End If
 
-    ' 貼り付けた範囲（A～D列）に罫線を引く
+    ' 貼り付けた範囲（A列～TABLE_LAST_COL列）に罫線を引き、一次判定で行に色を付ける
     If HitCount > 0 Then
-        With WS_Res.Range("A" & RESULT_FIRST_ROW & ":D" & (RESULT_FIRST_ROW + HitCount - 1)).Borders
+        With WS_Res.Range("A" & RESULT_FIRST_ROW & ":" & TABLE_LAST_COL & (RESULT_FIRST_ROW + HitCount - 1)).Borders
             .LineStyle = xlContinuous
             .Weight = xlThin
             .ColorIndex = xlAutomatic
         End With
+
+        一次判定色付け WS_Res, HitCount
     End If
 
     参照シート非表示
@@ -490,6 +507,46 @@ NEXT_R:
     End With
 
     Set Dict = Nothing
+
+End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 一次判定（C列）で行に色を付ける（A列～TABLE_LAST_COL列）
+'   更新不要 → グレーアウト（背景グレー・文字グレー）
+'   更新必要 → 背景黄色
+'   それ以外（空欄）→ 色なし
+'   ※C列の文字が「更新不要」「更新必要」で始まるかで判定する
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub 一次判定色付け(ByVal WS_Res As Worksheet, ByVal HitCount As Long)
+
+    Dim JudgeData As Variant
+    Dim R As Long
+    Dim RowNo As Long
+    Dim Judge As String
+
+    If HitCount = 1 Then
+        ReDim JudgeData(1 To 1, 1 To 1)
+        JudgeData(1, 1) = WS_Res.Range("C" & RESULT_FIRST_ROW).Value
+    Else
+        JudgeData = WS_Res.Range("C" & RESULT_FIRST_ROW & ":C" & (RESULT_FIRST_ROW + HitCount - 1)).Value
+    End If
+
+    For R = 1 To HitCount
+
+        RowNo = RESULT_FIRST_ROW + R - 1
+        Judge = ""
+        If Not IsError(JudgeData(R, 1)) Then Judge = CStr(JudgeData(R, 1))
+
+        With WS_Res.Range("A" & RowNo & ":" & TABLE_LAST_COL & RowNo)
+            If Left$(Judge, 4) = "更新不要" Then
+                .Interior.Color = COLOR_NO_CHANGE_BACK
+                .Font.Color = COLOR_NO_CHANGE_FONT
+            ElseIf Left$(Judge, 4) = "更新必要" Then
+                .Interior.Color = COLOR_CHANGE_BACK
+            End If
+        End With
+
+    Next R
 
 End Sub
 
