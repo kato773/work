@@ -7,8 +7,9 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・80_比較設定の C2 プロジェクトIDを任意入力に変更（A2 年度・B2 上期下期・D2 テンプレート名は必須）
-'    C2 が空欄なら、年度・上期下期が一致し D2 のテンプレートを持つプロジェクトすべてが対象
+'  ・91～93 シートの非表示の列（91_ProjectM の list_key・half など）や、フィルターで
+'    隠れた行も探すように修正（最終行・最終列を UsedRange で求める）
+'    → 91 の F・G列が非表示でも「当てはまるプロジェクトがありません」にならない
 '  ・M81_新Excel調査票差し替え の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -455,7 +456,7 @@ Private Function テンプレートID取得(ByVal WS As Worksheet, ByVal Project
     ColName = 見出し列(WS, "template_name")
     If ColPID = 0 Or ColTID = 0 Or ColName = 0 Then Exit Function
 
-    LastRow = WS.Cells(WS.Rows.Count, ColPID).End(xlUp).Row
+    LastRow = 最終行(WS)
 
     For R = 2 To LastRow
         If CellText(WS.Cells(R, ColPID)) = ProjectID And CellText(WS.Cells(R, ColName)) = TemplateName Then
@@ -485,7 +486,7 @@ Private Function 事業所一覧(ByVal WS As Worksheet, ByVal ProjectID As Strin
     ColLID = 見出し列(WS, "location_id")
     If ColPID = 0 Or ColLID = 0 Then Exit Function
 
-    LastRow = WS.Cells(WS.Rows.Count, ColPID).End(xlUp).Row
+    LastRow = 最終行(WS)
 
     For R = 2 To LastRow
         If CellText(WS.Cells(R, ColPID)) = ProjectID Then
@@ -527,7 +528,7 @@ Private Function 対象プロジェクト一覧(ByVal WS As Worksheet, ByVal InY
     If ColKey > 0 And ColPID > 0 Then
 
         Head = InYear & "|" & InHalf & "|"
-        LastRow = WS.Cells(WS.Rows.Count, ColPID).End(xlUp).Row
+        LastRow = 最終行(WS)
 
         For R = 2 To LastRow
             If Left$(CellText(WS.Cells(R, ColKey)), Len(Head)) = Head Then
@@ -626,14 +627,32 @@ Private Function 転記先項目ID作成(ByVal Prefix As String, ByVal Digits As
 End Function
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 使用範囲の最終行・最終列
+'   End(xlUp)・End(xlToLeft) は非表示の行・列（フィルターで隠れた行、
+'   91_ProjectM の list_key・half 列など）を飛ばしてしまうため、UsedRange で求める
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 最終行(ByVal WS As Worksheet) As Long
+    With WS.UsedRange
+        最終行 = .Row + .Rows.Count - 1
+    End With
+End Function
+
+Private Function 最終列(ByVal WS As Worksheet) As Long
+    With WS.UsedRange
+        最終列 = .Column + .Columns.Count - 1
+    End With
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 ' 見出し（1行目）の列番号（小文字にして比べる。無ければ 0）
+'   非表示の列も探す
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 Private Function 見出し列(ByVal WS As Worksheet, ByVal HeaderName As String) As Long
 
     Dim LastCol As Long
     Dim C As Long
 
-    LastCol = WS.Cells(1, WS.Columns.Count).End(xlToLeft).Column
+    LastCol = 最終列(WS)
 
     For C = 1 To LastCol
         If LCase$(Trim$(CStr(WS.Cells(1, C).Value))) = LCase$(HeaderName) Then
