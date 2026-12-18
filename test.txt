@@ -9,11 +9,8 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・93_TemplateID の更新のあと、転記先項目マスタ（postingfield）の output_item_id のうち
-'    「OU00」で始まるものの最大値を取得し、94_outputItemID シートの A1 に書く（文字列として）
-'    1件も無い場合は「OU0000000000」を書く
-'  ・94_outputItemID シートが無いとシートエラーのメッセージで止まる
-'    （91以降のシートなので、処理の最後に非表示になる）
+'  ・10_比較結果確認の罫線を、貼り付けた行の下に10行分追加で引く（A～F列）
+'    （Const EXTRA_BORDER_ROWS ＝ 10。0件のときも10行分引く。色は付けない）
 '  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -103,6 +100,7 @@ Private Const NEW_COORD_COL As String = "D"     ' 新転記先座標の列名（
 
 Private Const RESULT_FIRST_ROW As Long = 2      ' 10_比較結果確認シートの貼り付け開始行
 Private Const RESULT_COLS As String = "A:B"     ' 貼り付ける列（転記先項目名・転記先座標）
+Private Const EXTRA_BORDER_ROWS As Long = 10    ' 貼り付けた行の下に、罫線だけ追加で引く行数
 Private Const TABLE_LAST_COL As String = "F"    ' 罫線・色付けの最終列（列を増やしたらここを直す）
 
 ' 一次判定（C列）での行の色
@@ -361,14 +359,17 @@ Public Sub 新旧比較()
         新調査票照合 WS_Res, ThisWorkbook.Worksheets(SHEET_NEW), HitCount, NoChangeCount, CoordChangeCount
     End If
 
-    ' 貼り付けた範囲（A列～TABLE_LAST_COL列）に罫線を引き、一次判定で行に色を付ける
-    If HitCount > 0 Then
-        With WS_Res.Range("A" & RESULT_FIRST_ROW & ":" & TABLE_LAST_COL & (RESULT_FIRST_ROW + HitCount - 1)).Borders
-            .LineStyle = xlContinuous
-            .Weight = xlThin
-            .ColorIndex = xlAutomatic
-        End With
+    ' 罫線：貼り付けた範囲＋下に EXTRA_BORDER_ROWS 行（手で追加する行の分）
+    '   A列～TABLE_LAST_COL列。0件のときも EXTRA_BORDER_ROWS 行分は引く
+    With WS_Res.Range("A" & RESULT_FIRST_ROW & ":" & TABLE_LAST_COL & _
+                      (RESULT_FIRST_ROW + HitCount + EXTRA_BORDER_ROWS - 1)).Borders
+        .LineStyle = xlContinuous
+        .Weight = xlThin
+        .ColorIndex = xlAutomatic
+    End With
 
+    ' 一次判定で行に色を付ける（貼り付けた行だけ。追加の空き行には付けない）
+    If HitCount > 0 Then
         一次判定色付け WS_Res, HitCount
     End If
 
