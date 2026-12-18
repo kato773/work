@@ -1,6 +1,6 @@
 '==================================================================
 ' 新旧比較ツール「80_新旧比較」ボタン（標準モジュール M80_新旧比較）
-'   1. DBに接続し、91_ProjectM・93_TemplateID を更新する
+'   1. DBに接続し、91_ProjectM・92_LocationID・93_TemplateID・94_outputItemID を更新する
 '      （マッピング生成ツールの M80 と同じ処理）
 '   2. 80_比較設定シートの A2～D2 を条件に、転記先項目マスタ
 '      （sihon_egdata_pg_table_postingfield）から
@@ -9,9 +9,11 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・処理が最後まで終わったら、MENU シートの P8 に接続した環境（開発／検証／本番）、
-'    S8 に処理時間（「○秒」）を書く（マッピング生成ツールの M80 と同じ）
-'    ※入力エラー・本番確認で「いいえ」・途中のエラーのときは書かない
+'  ・92_LocationID を更新する（マッピング生成ツールと同じ SQL。こちらは全件）
+'      project_id・location_id・location_name（project と basemaster を base_id で結合）
+'  ・94_outputItemID は A1 に見出し「max_output_item_id」、A2 に最大値を書く
+'    （マッピング生成ツールの 94_InputItemID と同じ形）
+'  ・92_LocationID シートが無いとシートエラーのメッセージで止まる
 '  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -36,7 +38,8 @@
 '        SHEET_RESULT   = "10_比較結果確認"   （結果の貼り付け先）
 '        SHEET_PROJECT  = "91_ProjectM"
 '        SHEET_TEMPLATE = "93_TemplateID"
-'        SHEET_OUTPUT_ID = "94_outputItemID"  （転記先項目IDの最大値を A1 に書く）
+'        SHEET_LOCATION = "92_LocationID"
+'        SHEET_OUTPUT_ID = "94_outputItemID"  （転記先項目IDの最大値。A1 見出し・A2 値）
 '        SHEET_NEW      = "新Excel調査票"     （新レイアウト。A列の項目名と照合）
 '    ・MENU シートの AR3（接続先 1 開発／2 検証／3 本番）を使う
 '
@@ -54,7 +57,8 @@
 '       D2 テンプレート名
 '  3. 91_ProjectM を更新（全件。list_key・half 列を追加して並べ替え）
 '     93_TemplateID を更新（全件。D2 のプルダウンで他のプロジェクトも選べるように）
-'     94_outputItemID の A1 に、転記先項目ID（OU00 で始まるもの）の最大値を書く
+'     92_LocationID を更新（全件。project と basemaster を base_id で結合）
+'     94_outputItemID の A2 に、転記先項目ID（OU00 で始まるもの）の最大値を書く（A1 は見出し）
 '  4. 転記先項目マスタから取得
 '       条件：project_id ＝ C2（C2 が空欄なら条件に入れない）
 '             template_name ＝ D2（93 と同じ template テーブルで名前→IDを結合）
@@ -86,7 +90,8 @@ Private Const SHEET_SETTING As String = "80_比較設定"
 Private Const SHEET_RESULT As String = "10_比較結果確認"
 Private Const SHEET_PROJECT As String = "91_ProjectM"
 Private Const SHEET_TEMPLATE As String = "93_TemplateID"
-Private Const SHEET_OUTPUT_ID As String = "94_outputItemID"   ' 転記先項目IDの最大値（A1）
+Private Const SHEET_LOCATION As String = "92_LocationID"
+Private Const SHEET_OUTPUT_ID As String = "94_outputItemID"   ' 転記先項目IDの最大値（A1 見出し・A2 値）
 Private Const OUTPUT_ID_ZERO As String = "OU0000000000"       ' OU00 で始まる ID が1件も無いときに書く値
 Private Const SHEET_NEW As String = "新Excel調査票"        ' 新レイアウト（手動貼り付け）
 
@@ -148,7 +153,7 @@ Public Sub 新旧比較()
     '==============================================================
     ' 使うシートがあるか確認（無いと「インデックスが有効範囲にありません」になるため）
     '==============================================================
-    ErrMsg = シート不足一覧(Array("MENU", SHEET_SETTING, SHEET_RESULT, SHEET_PROJECT, SHEET_TEMPLATE, SHEET_OUTPUT_ID, SHEET_NEW))
+    ErrMsg = シート不足一覧(Array("MENU", SHEET_SETTING, SHEET_RESULT, SHEET_PROJECT, SHEET_LOCATION, SHEET_TEMPLATE, SHEET_OUTPUT_ID, SHEET_NEW))
     If ErrMsg <> "" Then
         MsgBox "次のシートが見つかりません。" & vbCrLf & _
                "シート名（前後の空白・全角半角も含む）を確認してください。" & vbCrLf & vbCrLf & _
@@ -263,7 +268,22 @@ Public Sub 新旧比較()
     シート仕上げ ThisWorkbook.Worksheets(SHEET_TEMPLATE)
 
     '==============================================================
-    ' 94_outputItemID：転記先項目IDの最大値（OU00 で始まるもの）を A1 に書く
+    ' 92_LocationID（マッピング生成ツールと同じ処理・全件）
+    '   プロジェクトごとの事業所（project → basemaster を base_id で結合）
+    '==============================================================
+    出力SQL結果 Conn, _
+        "select a.project_id, b.location_id, b.location_name " & _
+        "from sihon_egdata_pg_table_project a " & _
+        "inner join sihon_egdata_pg_table_basemaster b " & _
+        "on a.base_id = b.base_id " & _
+        "order by a.project_id, b.location_id", _
+        SHEET_LOCATION
+
+    シート仕上げ ThisWorkbook.Worksheets(SHEET_LOCATION)
+
+    '==============================================================
+    ' 94_outputItemID：転記先項目IDの最大値（OU00 で始まるもの）
+    '   A1：見出し（max_output_item_id）　A2：値（マッピング生成ツールの 94_InputItemID と同じ形）
     '   1件も無い場合は OUTPUT_ID_ZERO を書く
     '==============================================================
     Set Rs = Conn.Execute( _
@@ -271,15 +291,16 @@ Public Sub 新旧比較()
         "from sihon_egdata_pg_table_postingfield " & _
         "where output_item_id like 'OU00%'")
 
-    With ThisWorkbook.Worksheets(SHEET_OUTPUT_ID).Range("A1")
-        .ClearContents
-        .NumberFormat = "@"
+    With ThisWorkbook.Worksheets(SHEET_OUTPUT_ID)
+        .Range("A1:A2").ClearContents
+        .Range("A1").Value = "max_output_item_id"
+        .Range("A2").NumberFormat = "@"
         If IsNull(Rs.Fields("max_output_item_id").Value) Then
-            .Value = OUTPUT_ID_ZERO
+            .Range("A2").Value = OUTPUT_ID_ZERO
         ElseIf Trim$(Rs.Fields("max_output_item_id").Value & "") = "" Then
-            .Value = OUTPUT_ID_ZERO
+            .Range("A2").Value = OUTPUT_ID_ZERO
         Else
-            .Value = Trim$(Rs.Fields("max_output_item_id").Value & "")
+            .Range("A2").Value = Trim$(Rs.Fields("max_output_item_id").Value & "")
         End If
     End With
 
