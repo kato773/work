@@ -9,11 +9,11 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・D列 処理分類、E列 新転記先項目名、F列 新転記先座標 を書くようにした
-'      更新必要（項目名変更無し、座標変更あり） → D「変更」、E 新Excel調査票の項目名、F「D」＋行
-'      確認必要（一致する項目名なし）           → D「削除」
-'      更新不要                                 → D～F 空欄
-'  ・罫線・色付けを A～F列に広げた（Const TABLE_LAST_COL ＝ "F"）
+'  ・93_TemplateID の更新のあと、転記先項目マスタ（postingfield）の output_item_id のうち
+'    「OU00」で始まるものの最大値を取得し、94_outputItemID シートの A1 に書く（文字列として）
+'    1件も無い場合は「OU0000000000」を書く
+'  ・94_outputItemID シートが無いとシートエラーのメッセージで止まる
+'    （91以降のシートなので、処理の最後に非表示になる）
 '  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -38,6 +38,7 @@
 '        SHEET_RESULT   = "10_比較結果確認"   （結果の貼り付け先）
 '        SHEET_PROJECT  = "91_ProjectM"
 '        SHEET_TEMPLATE = "93_TemplateID"
+'        SHEET_OUTPUT_ID = "94_outputItemID"  （転記先項目IDの最大値を A1 に書く）
 '        SHEET_NEW      = "新Excel調査票"     （新レイアウト。A列の項目名と照合）
 '    ・MENU シートの AR3（接続先 1 開発／2 検証／3 本番）を使う
 '
@@ -55,6 +56,7 @@
 '       D2 テンプレート名
 '  3. 91_ProjectM を更新（全件。list_key・half 列を追加して並べ替え）
 '     93_TemplateID を更新（全件。D2 のプルダウンで他のプロジェクトも選べるように）
+'     94_outputItemID の A1 に、転記先項目ID（OU00 で始まるもの）の最大値を書く
 '  4. 転記先項目マスタから取得
 '       条件：project_id ＝ C2（C2 が空欄なら条件に入れない）
 '             template_name ＝ D2（93 と同じ template テーブルで名前→IDを結合）
@@ -85,6 +87,8 @@ Private Const SHEET_SETTING As String = "80_比較設定"
 Private Const SHEET_RESULT As String = "10_比較結果確認"
 Private Const SHEET_PROJECT As String = "91_ProjectM"
 Private Const SHEET_TEMPLATE As String = "93_TemplateID"
+Private Const SHEET_OUTPUT_ID As String = "94_outputItemID"   ' 転記先項目IDの最大値（A1）
+Private Const OUTPUT_ID_ZERO As String = "OU0000000000"       ' OU00 で始まる ID が1件も無いときに書く値
 Private Const SHEET_NEW As String = "新Excel調査票"        ' 新レイアウト（手動貼り付け）
 
 ' 10_比較結果確認 C列の判定
@@ -140,7 +144,7 @@ Public Sub 新旧比較()
     '==============================================================
     ' 使うシートがあるか確認（無いと「インデックスが有効範囲にありません」になるため）
     '==============================================================
-    ErrMsg = シート不足一覧(Array("MENU", SHEET_SETTING, SHEET_RESULT, SHEET_PROJECT, SHEET_TEMPLATE, SHEET_NEW))
+    ErrMsg = シート不足一覧(Array("MENU", SHEET_SETTING, SHEET_RESULT, SHEET_PROJECT, SHEET_TEMPLATE, SHEET_OUTPUT_ID, SHEET_NEW))
     If ErrMsg <> "" Then
         MsgBox "次のシートが見つかりません。" & vbCrLf & _
                "シート名（前後の空白・全角半角も含む）を確認してください。" & vbCrLf & vbCrLf & _
@@ -253,6 +257,30 @@ Public Sub 新旧比較()
         SHEET_TEMPLATE
 
     シート仕上げ ThisWorkbook.Worksheets(SHEET_TEMPLATE)
+
+    '==============================================================
+    ' 94_outputItemID：転記先項目IDの最大値（OU00 で始まるもの）を A1 に書く
+    '   1件も無い場合は OUTPUT_ID_ZERO を書く
+    '==============================================================
+    Set Rs = Conn.Execute( _
+        "select max(output_item_id) as max_output_item_id " & _
+        "from sihon_egdata_pg_table_postingfield " & _
+        "where output_item_id like 'OU00%'")
+
+    With ThisWorkbook.Worksheets(SHEET_OUTPUT_ID).Range("A1")
+        .ClearContents
+        .NumberFormat = "@"
+        If IsNull(Rs.Fields("max_output_item_id").Value) Then
+            .Value = OUTPUT_ID_ZERO
+        ElseIf Trim$(Rs.Fields("max_output_item_id").Value & "") = "" Then
+            .Value = OUTPUT_ID_ZERO
+        Else
+            .Value = Trim$(Rs.Fields("max_output_item_id").Value & "")
+        End If
+    End With
+
+    Rs.Close
+    Set Rs = Nothing
 
     '==============================================================
     ' 転記先項目名・転記先座標の取得
