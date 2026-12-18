@@ -5,12 +5,14 @@
 '   2. 80_比較設定シートの A2～D2 を条件に、転記先項目マスタ
 '      （sihon_egdata_pg_table_postingfield）から
 '      転記先項目名（item_name）・転記先座標（output_coordinate）を取得し、
-'      比較結果シートの A2 から貼り付ける
+'      10_比較結果確認シートの A2 から貼り付ける
 '==================================================================
 '
 '【今回の変更】
-'  ・最初に、使うシート（MENU・80_比較設定・比較結果・91_ProjectM・93_TemplateID）が
-'    あるか確認し、無いシート名とブック内のシート名一覧をメッセージに出すようにした
+'  ・結果の貼り付け先を「10_比較結果確認」シートに変更
+'  ・80_比較設定の C2 プロジェクトIDを任意入力に変更
+'    （A2 年度・B2 上期下期・D2 テンプレート名は必須。C2 が空欄ならプロジェクトで絞らない）
+'  ・C2 空欄で複数プロジェクトが出る場合に備え、並びを project_id → location_id → output_item_id に
 '  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -32,33 +34,33 @@
 '    ・このコードは次のシート名を使う。実際のシート名と違う場合は、
 '      「ここから」のすぐ下の Const を直す
 '        SHEET_SETTING  = "80_比較設定"     （条件の入力シート）
-'        SHEET_RESULT   = "比較結果"         （結果の貼り付け先）
+'        SHEET_RESULT   = "10_比較結果確認"   （結果の貼り付け先）
 '        SHEET_PROJECT  = "91_ProjectM"
 '        SHEET_TEMPLATE = "93_TemplateID"
 '    ・MENU シートの AR3（接続先 1 開発／2 検証／3 本番）を使う
 '
 '  手順4　動作確認
 '    ・MENU で接続先（AR3）を選ぶ
-'    ・80_比較設定の A2 年度、B2 上期下期、C2 プロジェクトID、D2 テンプレート名を入れて
-'      ボタンを押す → 比較結果シートの A2 以降に 転記先項目名・転記先座標 が入る
+'    ・80_比較設定の A2 年度、B2 上期下期、D2 テンプレート名（必須）、C2 プロジェクトID（任意）を入れて
+'      ボタンを押す → 10_比較結果確認シートの A2 以降に 転記先項目名・転記先座標 が入る
 '
 '【動き】
 '  1. MENU!AR3 で接続先を決める（本番のときは警告。「いいえ」で終了）
 '  2. 80_比較設定の A2～D2 をチェック（空欄・形式違いはメッセージを出して終了）
 '       A2 年度　　　：先頭4桁の数字（「2026」「2026年度」どちらでも可）
 '       B2 上期下期　：「上期」または「下期」
-'       C2 プロジェクトID
+'       C2 プロジェクトID（任意。空欄ならプロジェクトで絞らない）
 '       D2 テンプレート名
 '  3. 91_ProjectM を更新（全件。list_key・half 列を追加して並べ替え）
 '     93_TemplateID を更新（全件。D2 のプルダウンで他のプロジェクトも選べるように）
 '  4. 転記先項目マスタから取得
-'       条件：project_id ＝ C2
+'       条件：project_id ＝ C2（C2 が空欄なら条件に入れない）
 '             template_name ＝ D2（93 と同じ template テーブルで名前→IDを結合）
 '             years ＝ 上期なら「A2/04」、下期なら「A2/10」
 '               （years が 2026/04・2026/04/01・2026-04-01 のどの形でも一致するよう、
 '                 先頭7文字の「-」を「/」に置き換えて比べる）
-'       並び：location_id → output_item_id
-'  5. 比較結果シートの2行目以降をクリアし、A2 から貼り付け（文字列として）
+'       並び：project_id → location_id → output_item_id
+'  5. 10_比較結果確認シートの2行目以降をクリアし、A2 から貼り付け（文字列として）
 '  6. 件数を表示。91以降のシートは非表示に戻す
 '
 '【注意】
@@ -71,11 +73,11 @@
 Option Explicit
 
 Private Const SHEET_SETTING As String = "80_比較設定"
-Private Const SHEET_RESULT As String = "比較結果"
+Private Const SHEET_RESULT As String = "10_比較結果確認"
 Private Const SHEET_PROJECT As String = "91_ProjectM"
 Private Const SHEET_TEMPLATE As String = "93_TemplateID"
 
-Private Const RESULT_FIRST_ROW As Long = 2      ' 比較結果シートの貼り付け開始行
+Private Const RESULT_FIRST_ROW As Long = 2      ' 10_比較結果確認シートの貼り付け開始行
 Private Const RESULT_COLS As String = "A:B"     ' 貼り付ける列（転記先項目名・転記先座標）
 
 ' DBのテーブルに無い列（貼り付け後に非表示にする列の見出し）
@@ -92,6 +94,8 @@ Public Sub 新旧比較()
     Dim InYear As String
     Dim InHalf As String
     Dim InProject As String
+    Dim ProjectCond As String       ' project_id の条件（C2 が空欄なら空）
+    Dim ProjectLabel As String      ' メッセージ用のプロジェクトID表示
     Dim InTemplate As String
     Dim YearMonth As String
     Dim ErrMsg As String
@@ -154,6 +158,15 @@ Public Sub 新旧比較()
     InYear = Left$(Trim$(InYear), 4)
     InHalf = CellText(WS_Set.Range("B2"))
     InProject = CellText(WS_Set.Range("C2"))
+
+    ' C2 プロジェクトIDは任意（空欄ならプロジェクトで絞らない）
+    If InProject = "" Then
+        ProjectCond = ""
+        ProjectLabel = "（指定なし）"
+    Else
+        ProjectCond = "and pf.project_id = " & Q(InProject) & " "
+        ProjectLabel = InProject
+    End If
     InTemplate = CellText(WS_Set.Range("D2"))
 
     If InYear = "" Then
@@ -169,7 +182,6 @@ Public Sub 新旧比較()
         Case Else:   ErrMsg = ErrMsg & "・B2 上期下期は「上期」か「下期」を選んでください。" & vbCrLf
     End Select
 
-    If InProject = "" Then ErrMsg = ErrMsg & "・C2 プロジェクトIDが未入力です。" & vbCrLf
     If InTemplate = "" Then ErrMsg = ErrMsg & "・D2 テンプレート名が未入力です。" & vbCrLf
 
     If ErrMsg <> "" Then
@@ -219,15 +231,15 @@ Public Sub 新旧比較()
           "from sihon_egdata_pg_table_postingfield pf " & _
           "inner join sihon_egdata_pg_table_template t " & _
           "on pf.project_id = t.project_id and pf.template_id = t.template_id " & _
-          "where pf.project_id = " & Q(InProject) & " " & _
-          "and t.template_name = " & Q(InTemplate) & " " & _
+          "where t.template_name = " & Q(InTemplate) & " " & _
+          ProjectCond & _
           "and replace(left(cast(pf.years as varchar), 7), '-', '/') = " & Q(YearMonth) & " " & _
-          "order by pf.location_id, pf.output_item_id"
+          "order by pf.project_id, pf.location_id, pf.output_item_id"
 
     Set Rs = Conn.Execute(SQL)
 
     '==============================================================
-    ' 比較結果シート：2行目以降をクリアして A2 に貼り付け
+    ' 10_比較結果確認シート：2行目以降をクリアして A2 に貼り付け
     '==============================================================
     If WS_Res.FilterMode Then WS_Res.ShowAllData
 
@@ -265,14 +277,14 @@ Public Sub 新旧比較()
         MsgBox "該当する転記先項目がありませんでした。" & vbCrLf & vbCrLf & _
                "接続先：" & EnvName & vbCrLf & _
                "年度：" & InYear & "　上期下期：" & InHalf & "（" & YearMonth & "）" & vbCrLf & _
-               "プロジェクトID：" & InProject & vbCrLf & _
+               "プロジェクトID：" & ProjectLabel & vbCrLf & _
                "テンプレート名：" & InTemplate, _
                vbExclamation, "完了"
     Else
         MsgBox "新旧比較データの取得が完了しました。" & vbCrLf & vbCrLf & _
                "接続先：" & EnvName & vbCrLf & _
                "年度：" & InYear & "　上期下期：" & InHalf & "（" & YearMonth & "）" & vbCrLf & _
-               "プロジェクトID：" & InProject & vbCrLf & _
+               "プロジェクトID：" & ProjectLabel & vbCrLf & _
                "テンプレート名：" & InTemplate & vbCrLf & vbCrLf & _
                "取得件数：" & HitCount & "件", _
                vbInformation, "完了"
