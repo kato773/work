@@ -7,9 +7,10 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・変更（UPDATE）の条件から years（12か月）を外した
-'    条件は (project_id, template_id) と item_name（A列）だけ。全事業所・全月の行が更新される
-'    ※削除（DELETE）・追加（INSERT）は今までどおり12か月を条件にしている
+'  ・変更（UPDATE）・削除（DELETE）の条件から years（12か月）を外した
+'    条件は (project_id, template_id) と item_name（A列）だけ。全事業所・全月の行が対象
+'    ※追加（INSERT）は12か月分の行を作るため、今までどおり年月を使う
+'  ・削除確認のメッセージも「全事業所・全月の行が対象」に変更
 '  ・M81_新Excel調査票差し替え の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -57,7 +58,7 @@
 '         条件 (project_id, template_id)＝対象プロジェクトとそのテンプレート、item_name＝A列（years は指定しない。全事業所・全月）
 '         item_name を E列にする。F列が入っていれば output_coordinate も F列にする
 '     ・削除（DELETE）：
-'         条件 (project_id, template_id)＝対象プロジェクトとそのテンプレート、item_name＝A列、年月が12か月のどれか（全事業所）
+'         条件 (project_id, template_id)＝対象プロジェクトとそのテンプレート、item_name＝A列（years は指定しない。全事業所・全月）
 '     ・追加（INSERT）：
 '         対象プロジェクトの全事業所（92_LocationID）× 12か月 に1行ずつ登録する
 '         その他の列は、同じ project_id・template_id・location_id・年月の既存レコード
@@ -335,7 +336,7 @@ Public Sub 新Excel調査票差し替え実行()
     If DeleteCount > 0 Then
         Ans = MsgBox("次の転記先項目を削除します。宜しいですか？" & vbCrLf & _
                      "（プロジェクトID：" & ProjectLabel & vbCrLf & "　テンプレート名：" & InTemplate & vbCrLf & _
-                     "　" & InYear & "/04～" & (CLng(InYear) + 1) & "/03 の全事業所が対象）" & vbCrLf & vbCrLf & _
+                     "　全事業所・全月の行が対象）" & vbCrLf & vbCrLf & _
                      DeleteList, _
                      vbYesNo + vbQuestion + vbDefaultButton2, "削除確認")
         If Ans <> vbYes Then GoTo FINALLY
@@ -344,8 +345,8 @@ Public Sub 新Excel調査票差し替え実行()
     '==============================================================
     ' ③ SQL作成（H列）
     '==============================================================
-    ' CondPT：プロジェクトID＋テンプレートIDだけ（UPDATE 用。years は指定しない）
-    ' Cond　：CondPT＋対象の12か月（DELETE・INSERT 用）
+    ' CondPT：プロジェクトID＋テンプレートIDだけ（UPDATE・DELETE 用。years は指定しない）
+    ' Cond　：CondPT＋対象の12か月（INSERT 用）
     CondPT = "where (project_id, template_id) in (" & ProjTplList & ")"
     Cond = CondPT & " " & _
            "and " & YM_EXPR & " in (" & MonthList & ")"
@@ -369,7 +370,7 @@ Public Sub 新Excel調査票差し替え実行()
                 OutArr(R, 1) = SQL
 
             Case KIND_DELETE
-                OutArr(R, 1) = "delete from " & TBL_POSTING & " " & Cond & _
+                OutArr(R, 1) = "delete from " & TBL_POSTING & " " & CondPT & _
                                " and item_name = " & Q(OldName) & ";"
 
             Case KIND_ADD
