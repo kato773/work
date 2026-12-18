@@ -7,12 +7,10 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・追加（INSERT）を、PJ・TP・LO ごとに必ず12レコード（年度の4月～翌年3月）作る形に変更
-'    （今までは既存レコードがある月だけをコピーしていた）
-'  ・output_coordinate を、F列の座標を起点に月ごとに列をずらして設定（行はそのまま）
-'      4月・10月 D4、5月・11月 E4、6月・12月 F4、7月・1月 G4、8月・2月 H4、9月・3月 I4（F列が D4 のとき）
-'  ・6項目（output_file_no ～ domestic_foreign）は PJ・TP・LO で絞った既存レコードからコピー（月は問わない）
-'  ・「追加」の F列が「D4」のようなセル番地でないときは入力エラー
+'  ・入力チェックに追加：「追加」の E列の項目名が既に登録されていればエラー
+'      登録済み＝10_比較結果確認の A列（80ボタンで転記先項目マスタから取得した項目名）にある
+'      エラーには、一致した A列の行番号も出す
+'  ・同じ項目名を2行以上で「追加」しようとしていてもエラー
 '  ・M81_新Excel調査票差し替え の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -46,6 +44,9 @@
 '     ・94_outputItemID の A2 から転記先項目IDの最大値を取る
 '  2. 入力チェック（10_比較結果確認の2行目以降。D列が空欄の行は対象外）
 '       D「追加」：E列（新転記先項目名）・F列（新転記先座標）が空欄、F列が「D4」のようなセル番地でなければエラー
+'                  E列の項目名が登録済み（A列＝80ボタンで取得した転記先項目名にある）ならエラー
+'                  同じ項目名を2行以上で「追加」しようとしていてもエラー
+'                  （比べ方は 80ボタンと同じ。スペース・全角半角を揃えて完全一致）
 '       D「変更」：A列（転記先項目名）・E列（新転記先項目名）が空欄ならエラー
 '       D「削除」：A列（転記先項目名）が空欄ならエラー
 '       D がそれ以外の文字ならエラー
@@ -154,6 +155,9 @@ Public Sub 新Excel調査票差し替え実行()
     Dim LocationCount As Long           ' 事業所の合計（プロジェクト×事業所）
     Dim CoordCol As Long                ' F列の座標の列番号（入力チェック用）
     Dim CoordRow As Long                ' F列の座標の行番号（入力チェック用）
+    Dim ExistDict As Object             ' 登録済みの項目名（A列）→ 行番号
+    Dim AddDict As Object               ' 「追加」の項目名 → 行番号
+    Dim Key As String                   ' 照合用の項目名
     Dim MaxID As String
     Dim IdPrefix As String
     Dim IdDigits As Long
@@ -309,6 +313,20 @@ Public Sub 新Excel調査票差し替え実行()
     '==============================================================
     ' ① 入力チェック
     '==============================================================
+    ' 登録済みの項目名（10_比較結果確認 A列＝80ボタンで DB から取った転記先項目名）
+    '   項目名 → 行番号。比べ方は 80ボタンと同じ（スペース・全角半角を揃えて完全一致）
+    Set ExistDict = CreateObject("Scripting.Dictionary")
+    ExistDict.CompareMode = 0
+    Set AddDict = CreateObject("Scripting.Dictionary")     ' 「追加」の項目名 → 行番号（追加どうしの重複チェック）
+    AddDict.CompareMode = 0
+
+    For R = 1 To UBound(Data, 1)
+        Key = 比較用項目名(ValText(Data(R, C_NAME)))
+        If Key <> "" Then
+            If Not ExistDict.Exists(Key) Then ExistDict.Add Key, RESULT_FIRST_ROW + R - 1
+        End If
+    Next R
+
     For R = 1 To UBound(Data, 1)
 
         RowNo = RESULT_FIRST_ROW + R - 1
@@ -321,7 +339,23 @@ Public Sub 新Excel調査票差し替え実行()
             Case ""
                 ' 対象外
             Case KIND_ADD
-                If NewName = "" Then ErrMsg = ErrMsg & "・" & RowNo & "行目：「追加」ですが、E列 新転記先項目名が空欄です。" & vbCrLf
+                If NewName = "" Then
+                    ErrMsg = ErrMsg & "・" & RowNo & "行目：「追加」ですが、E列 新転記先項目名が空欄です。" & vbCrLf
+                Else
+                    Key = 比較用項目名(NewName)
+                    ' 登録済み（A列にある）項目名は追加できない
+                    If ExistDict.Exists(Key) Then
+                        ErrMsg = ErrMsg & "・" & RowNo & "行目：「追加」の項目名「" & NewName & _
+                                 "」は既に登録されています（" & ExistDict(Key) & "行目の A列）。" & vbCrLf
+                    End If
+                    ' 同じ項目名を2行以上で追加しようとしている
+                    If AddDict.Exists(Key) Then
+                        ErrMsg = ErrMsg & "・" & RowNo & "行目：「追加」の項目名「" & NewName & _
+                                 "」は " & AddDict(Key) & "行目でも追加しようとしています。" & vbCrLf
+                    Else
+                        AddDict.Add Key, RowNo
+                    End If
+                End If
                 If NewCoord = "" Then
                     ErrMsg = ErrMsg & "・" & RowNo & "行目：「追加」ですが、F列 新転記先座標が空欄です。" & vbCrLf
                 ElseIf 座標分解(NewCoord, CoordCol, CoordRow) = False Then
@@ -815,6 +849,32 @@ End Function
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 Private Function CellText(ByVal Cell As Range) As String
     CellText = ValText(Cell.Value)
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 値を文字列にする（エラー値・空は空文字、前後の空白は除く）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 比較用項目名(ByVal S As String) As String
+
+    ' 項目名の照合用（M80_新旧比較 と同じ揃え方。セルの文字は書き換えない）
+    '   全角→半角（StrConv vbNarrow）、−‐― → -、〜 → ~、スペース・タブ・改行を取り除く
+    '   大文字・小文字は区別する
+    S = StrConv(S, vbNarrow)
+
+    S = Replace(S, ChrW(&H2212), "-")       ' −
+    S = Replace(S, ChrW(&H2010), "-")       ' ‐
+    S = Replace(S, ChrW(&H2015), "-")       ' ―
+    S = Replace(S, ChrW(&H301C), "~")       ' 〜
+
+    S = Replace(S, " ", "")
+    S = Replace(S, ChrW(&H3000), "")
+    S = Replace(S, ChrW(&HA0), "")
+    S = Replace(S, vbTab, "")
+    S = Replace(S, vbCr, "")
+    S = Replace(S, vbLf, "")
+
+    比較用項目名 = S
+
 End Function
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
