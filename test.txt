@@ -9,8 +9,13 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・10_比較結果確認の B1 に見出しを設定する
-'    上期 →「転記先座標(4月)」／下期 →「転記先座標(10月)」
+'  ・10_比較結果確認の A列（転記先項目名）を「新Excel調査票」シートの A列と照合し、
+'    C列に判定を書く
+'      同じ項目名があり、その行＝B列の座標の行 →「項目名、座標変更無しのため更新不要」
+'      同じ項目名があるが、行が違う             →「項目名変更なし、座標変更あり。更新要」
+'      同じ項目名が無い                         → 空欄
+'  ・罫線は A～C列に引く。完了メッセージに照合結果の件数を追加
+'  ・「新Excel調査票」シートが無いとシートエラーのメッセージで止まる
 '  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -35,6 +40,7 @@
 '        SHEET_RESULT   = "10_比較結果確認"   （結果の貼り付け先）
 '        SHEET_PROJECT  = "91_ProjectM"
 '        SHEET_TEMPLATE = "93_TemplateID"
+'        SHEET_NEW      = "新Excel調査票"     （新レイアウト。A列の項目名と照合）
 '    ・MENU シートの AR3（接続先 1 開発／2 検証／3 本番）を使う
 '
 '  手順4　動作確認
@@ -62,7 +68,7 @@
 '             （1件目の事業所の項目だけを取る）
 '       並び：output_item_id
 '  5. 10_比較結果確認シートの2行目以降をクリア（値・罫線）し、A2 から貼り付け（文字列として）
-'     貼り付けた範囲（A～B列）に罫線を引く
+'     新Excel調査票の A列と照合して C列に判定を書き、A～C列に罫線を引く
 '     B1 に見出しを設定（上期 →「転記先座標(4月)」／下期 →「転記先座標(10月)」）
 '  6. 件数を表示。91以降のシートは非表示に戻す
 '
@@ -79,6 +85,11 @@ Private Const SHEET_SETTING As String = "80_比較設定"
 Private Const SHEET_RESULT As String = "10_比較結果確認"
 Private Const SHEET_PROJECT As String = "91_ProjectM"
 Private Const SHEET_TEMPLATE As String = "93_TemplateID"
+Private Const SHEET_NEW As String = "新Excel調査票"        ' 新レイアウト（手動貼り付け）
+
+' 10_比較結果確認 C列の判定
+Private Const MSG_NO_CHANGE As String = "項目名、座標変更無しのため更新不要"
+Private Const MSG_COORD_CHANGE As String = "項目名変更なし、座標変更あり。更新要"
 
 Private Const RESULT_FIRST_ROW As Long = 2      ' 10_比較結果確認シートの貼り付け開始行
 Private Const RESULT_COLS As String = "A:B"     ' 貼り付ける列（転記先項目名・転記先座標）
@@ -105,6 +116,8 @@ Public Sub 新旧比較()
     Dim SQL As String
     Dim LastRow As Long
     Dim HitCount As Long
+    Dim NoChangeCount As Long       ' 項目名・座標とも変更なし
+    Dim CoordChangeCount As Long    ' 項目名は同じ、座標（行）が違う
     Dim ErrNo As Long
     Dim ErrDesc As String
 
@@ -113,7 +126,7 @@ Public Sub 新旧比較()
     '==============================================================
     ' 使うシートがあるか確認（無いと「インデックスが有効範囲にありません」になるため）
     '==============================================================
-    ErrMsg = シート不足一覧(Array("MENU", SHEET_SETTING, SHEET_RESULT, SHEET_PROJECT, SHEET_TEMPLATE))
+    ErrMsg = シート不足一覧(Array("MENU", SHEET_SETTING, SHEET_RESULT, SHEET_PROJECT, SHEET_TEMPLATE, SHEET_NEW))
     If ErrMsg <> "" Then
         MsgBox "次のシートが見つかりません。" & vbCrLf & _
                "シート名（前後の空白・全角半角も含む）を確認してください。" & vbCrLf & vbCrLf & _
@@ -293,9 +306,14 @@ Public Sub 新旧比較()
     Conn.Close
     Set Conn = Nothing
 
-    ' 貼り付けた範囲（A～B列）に罫線を引く
+    ' 新Excel調査票の A列と照合し、C列に判定を書く
     If HitCount > 0 Then
-        With WS_Res.Range("A" & RESULT_FIRST_ROW & ":B" & (RESULT_FIRST_ROW + HitCount - 1)).Borders
+        新調査票照合 WS_Res, ThisWorkbook.Worksheets(SHEET_NEW), HitCount, NoChangeCount, CoordChangeCount
+    End If
+
+    ' 貼り付けた範囲（A～C列）に罫線を引く
+    If HitCount > 0 Then
+        With WS_Res.Range("A" & RESULT_FIRST_ROW & ":C" & (RESULT_FIRST_ROW + HitCount - 1)).Borders
             .LineStyle = xlContinuous
             .Weight = xlThin
             .ColorIndex = xlAutomatic
@@ -323,7 +341,12 @@ Public Sub 新旧比較()
                "年度：" & InYear & "　上期下期：" & InHalf & "（" & YearMonth & "）" & vbCrLf & _
                "プロジェクトID：" & ProjectLabel & vbCrLf & _
                "テンプレート名：" & InTemplate & vbCrLf & vbCrLf & _
-               "取得件数：" & HitCount & "件", _
+               "取得件数：" & HitCount & "件" & vbCrLf & vbCrLf & _
+               "新Excel調査票との照合結果" & vbCrLf & _
+               "・" & MSG_NO_CHANGE & "：" & NoChangeCount & "件" & vbCrLf & _
+               "・" & MSG_COORD_CHANGE & "：" & CoordChangeCount & "件" & vbCrLf & _
+               "・新Excel調査票に同じ項目名なし（C列空欄）：" & _
+                   (HitCount - NoChangeCount - CoordChangeCount) & "件", _
                vbInformation, "完了"
     End If
 
@@ -362,6 +385,135 @@ ERR_HANDLER:
     MsgBox ErrNo & vbCrLf & ErrDesc, vbExclamation, "エラー"
 
 End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 新Excel調査票との照合（10_比較結果確認 C列に判定を書く）
+'   10_比較結果確認 A列（転記先項目名）と同じ文字列を、新Excel調査票の A列から探す
+'     ・見つかり、その行番号＝B列（転記先座標）の行番号 → 「項目名、座標変更無しのため更新不要」
+'     ・見つかったが、行番号が違う                     → 「項目名変更なし、座標変更あり。更新要」
+'     ・見つからない                                   → 空欄（INSERT/DELETE 判定は今後追加）
+'   ※文字列は前後の空白を除いて完全一致で比べる（全角・半角、大文字・小文字は区別する）
+'   ※新Excel調査票に同じ項目名が複数ある場合、どれか1つでも行番号が一致すれば「更新不要」
+'   ※座標の行番号は、B列の最初のセル番地の末尾の数字（例：C15 → 15、$C$15 → 15、
+'     C15:D16 → 15）。数字が無い座標は「座標変更あり」とする
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub 新調査票照合(ByVal WS_Res As Worksheet, ByVal WS_New As Worksheet, _
+                         ByVal HitCount As Long, _
+                         ByRef NoChangeCount As Long, ByRef CoordChangeCount As Long)
+
+    Dim Dict As Object
+    Dim NewData As Variant
+    Dim ResData As Variant
+    Dim OutArr() As Variant
+    Dim LastRow As Long
+    Dim R As Long
+    Dim Key As String
+    Dim RowNo As Long
+
+    NoChangeCount = 0
+    CoordChangeCount = 0
+
+    '--------------------------------------------------------------
+    ' 新Excel調査票 A列：項目名 → 「|行|行|…|」の辞書を作る
+    '--------------------------------------------------------------
+    Set Dict = CreateObject("Scripting.Dictionary")
+    Dict.CompareMode = 0        ' 大文字・小文字を区別（完全一致）
+
+    With WS_New.UsedRange
+        LastRow = .Row + .Rows.Count - 1
+    End With
+
+    If LastRow >= 1 Then
+        If LastRow = 1 Then
+            ReDim NewData(1 To 1, 1 To 1)
+            NewData(1, 1) = WS_New.Range("A1").Value
+        Else
+            NewData = WS_New.Range("A1:A" & LastRow).Value
+        End If
+
+        For R = 1 To LastRow
+            If Not IsError(NewData(R, 1)) Then
+                Key = Trim$(CStr(NewData(R, 1)))
+                If Key <> "" Then
+                    If Dict.Exists(Key) Then
+                        Dict(Key) = Dict(Key) & R & "|"
+                    Else
+                        Dict.Add Key, "|" & R & "|"
+                    End If
+                End If
+            End If
+        Next R
+    End If
+
+    '--------------------------------------------------------------
+    ' 10_比較結果確認 A～B列を照合し、C列に書く
+    '--------------------------------------------------------------
+    ResData = WS_Res.Range("A" & RESULT_FIRST_ROW & ":B" & (RESULT_FIRST_ROW + HitCount - 1)).Value
+    ReDim OutArr(1 To HitCount, 1 To 1)
+
+    For R = 1 To HitCount
+
+        OutArr(R, 1) = ""
+
+        If IsError(ResData(R, 1)) Then GoTo NEXT_R
+        Key = Trim$(CStr(ResData(R, 1)))
+        If Key = "" Then GoTo NEXT_R
+        If Not Dict.Exists(Key) Then GoTo NEXT_R
+
+        If IsError(ResData(R, 2)) Then
+            RowNo = 0
+        Else
+            RowNo = 座標行番号(CStr(ResData(R, 2)))
+        End If
+
+        If RowNo > 0 And InStr(1, Dict(Key), "|" & RowNo & "|", vbBinaryCompare) > 0 Then
+            OutArr(R, 1) = MSG_NO_CHANGE
+            NoChangeCount = NoChangeCount + 1
+        Else
+            OutArr(R, 1) = MSG_COORD_CHANGE
+            CoordChangeCount = CoordChangeCount + 1
+        End If
+
+NEXT_R:
+    Next R
+
+    WS_Res.Range("C" & RESULT_FIRST_ROW & ":C" & (RESULT_FIRST_ROW + HitCount - 1)).Value = OutArr
+
+    Set Dict = Nothing
+
+End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 座標（セル番地）の行番号
+'   最初のセル番地（「:」より前、「!」より後）の末尾の数字を返す。無ければ 0
+'     例）C15 → 15　$C$15 → 15　C15:D16 → 15　Sheet1!C15 → 15
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 座標行番号(ByVal Coord As String) As Long
+
+    Dim S As String
+    Dim i As Long
+    Dim Digits As String
+
+    S = Trim$(StrConv(Coord, vbNarrow))
+
+    If InStr(S, "!") > 0 Then S = Mid$(S, InStrRev(S, "!") + 1)
+    If InStr(S, ":") > 0 Then S = Left$(S, InStr(S, ":") - 1)
+
+    For i = Len(S) To 1 Step -1
+        If Mid$(S, i, 1) Like "#" Then
+            Digits = Mid$(S, i, 1) & Digits
+        Else
+            Exit For
+        End If
+    Next i
+
+    If Digits = "" Or Len(Digits) > 7 Then
+        座標行番号 = 0
+    Else
+        座標行番号 = CLng(Digits)
+    End If
+
+End Function
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 ' 無いシートの一覧（すべてあれば空文字）
