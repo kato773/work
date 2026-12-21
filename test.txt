@@ -9,9 +9,13 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・シート名「80_比較設定」を「80_新旧比較」に変更
-'  ・確認用に、転記先項目を取る SELECT 文を 80_新旧比較 の H1 に書く（ボタンを押すたびに上書き）
-'    DB で実行する前に書くので、SQL でエラーになったときも H1 で中身を確かめられる
+'  ・転記先項目を取る SELECT 文の条件を、81ボタンの UPDATE と同じ (project_id, template_id) にした
+'      where (pf.project_id, pf.template_id) in (('PJ…', 'TP…'), …)
+'      プロジェクト：C2 があれば C2 だけ。空欄なら 91_ProjectM で年度・上期下期が一致するもの
+'      template_id ：93_TemplateID で プロジェクトID＋テンプレート名 から引く
+'      （今までは template テーブルとの結合でテンプレート名だけを見ていた）
+'  ・当てはまるプロジェクトが無いときは、メッセージを出して終了（10_比較結果確認は変えない）
+'  ・シート名「80_比較設定」を「80_新旧比較」に変更（前回から）。SELECT 文は今までどおり H1 に書く
 '  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -51,15 +55,18 @@
 '  2. 80_新旧比較の A2～D2 をチェック（空欄・形式違いはメッセージを出して終了）
 '       A2 年度　　　：先頭4桁の数字（「2026」「2026年度」どちらでも可）
 '       B2 上期下期　：「上期」または「下期」
-'       C2 プロジェクトID（任意。空欄ならプロジェクトで絞らない）
+'       C2 プロジェクトID（任意。空欄なら 91_ProjectM で年度・上期下期が一致するプロジェクトすべて）
 '       D2 テンプレート名
 '  3. 91_ProjectM を更新（全件。list_key・half 列を追加して並べ替え）
 '     93_TemplateID を更新（全件。D2 のプルダウンで他のプロジェクトも選べるように）
 '     92_LocationID を更新（全件。project と basemaster を base_id で結合）
 '     94_outputItemID の A2 に、転記先項目ID（OU00 で始まるもの）の最大値を書く（A1 は見出し）
 '  4. 転記先項目マスタから取得
-'       条件：project_id ＝ C2（C2 が空欄なら条件に入れない）
-'             template_name ＝ D2（93 と同じ template テーブルで名前→IDを結合）
+'       条件：(project_id, template_id) ＝ 81ボタンの UPDATE と同じ組み合わせ
+'               プロジェクト：C2 があれば C2 だけ。空欄なら 91_ProjectM で A2 年度・B2 上期下期が一致するもの
+'                             （list_key が「年度|上期下期|」で始まる行）
+'               template_id ：93_TemplateID で プロジェクトID＋D2 テンプレート名 から引く
+'               当てはまるプロジェクトが無ければメッセージを出して終了（10_比較結果確認は変えない）
 '             years ＝ 上期なら「A2/04」、下期なら「A2/10」
 '               （years が 2026/04・2026/04/01・2026-04-01 のどの形でも一致するよう、
 '                 先頭7文字の「-」を「/」に置き換えて比べる）
@@ -130,7 +137,11 @@ Public Sub 新旧比較()
     Dim InYear As String
     Dim InHalf As String
     Dim InProject As String
-    Dim ProjectCond As String       ' project_id の条件（C2 が空欄なら空）
+    Dim ProjectIDs As Variant       ' 対象プロジェクトIDの配列
+    Dim PID As Variant
+    Dim TemplateID As String
+    Dim ProjTplList As String       ' ('PJ…', 'TP…'), …（SQL の (project_id, template_id) in 用）
+    Dim ProjectCount As Long
     Dim ProjectLabel As String      ' メッセージ用のプロジェクトID表示
     Dim InTemplate As String
     Dim YearMonth As String
@@ -201,12 +212,10 @@ Public Sub 新旧比較()
     InHalf = CellText(WS_Set.Range("B2"))
     InProject = CellText(WS_Set.Range("C2"))
 
-    ' C2 プロジェクトIDは任意（空欄ならプロジェクトで絞らない）
+    ' C2 プロジェクトIDは任意（空欄なら 91_ProjectM で年度・上期下期が一致するプロジェクトすべて）
     If InProject = "" Then
-        ProjectCond = ""
         ProjectLabel = "（指定なし）"
     Else
-        ProjectCond = "and pf.project_id = " & Q(InProject) & " "
         ProjectLabel = InProject
     End If
     InTemplate = CellText(WS_Set.Range("D2"))
@@ -267,6 +276,51 @@ Public Sub 新旧比較()
     シート仕上げ ThisWorkbook.Worksheets(SHEET_TEMPLATE)
 
     '==============================================================
+    ' 対象プロジェクトとテンプレートID（81ボタンの UPDATE と同じ決め方）
+    '   C2 あり：C2 のプロジェクトだけ
+    '   C2 なし：91_ProjectM で年度（A2）・上期下期（B2）が一致するプロジェクト
+    '            （list_key が「年度|上期下期|」で始まる）
+    '   93_TemplateID で プロジェクトID＋テンプレート名（D2）から template_id を引く
+    '   ProjTplList：('PJ…', 'TP…'), …（SQL の (project_id, template_id) in 用）
+    '==============================================================
+    If InProject <> "" Then
+        ProjectIDs = Array(InProject)
+    Else
+        ProjectIDs = 対象プロジェクト一覧(ThisWorkbook.Worksheets(SHEET_PROJECT), InYear, InHalf)
+    End If
+
+    For Each PID In ProjectIDs
+        TemplateID = テンプレートID取得(ThisWorkbook.Worksheets(SHEET_TEMPLATE), CStr(PID), InTemplate)
+        If TemplateID <> "" Then
+            If ProjTplList <> "" Then ProjTplList = ProjTplList & ", "
+            ProjTplList = ProjTplList & "(" & Q(CStr(PID)) & ", " & Q(TemplateID) & ")"
+            ProjectCount = ProjectCount + 1
+        End If
+    Next PID
+
+    If ProjectCount = 0 Then
+
+        Conn.Close
+        Set Conn = Nothing
+
+        参照シート非表示
+        Application.StatusBar = False
+        Application.ScreenUpdating = True
+
+        If InProject <> "" Then
+            MsgBox "93_TemplateID に、プロジェクトID「" & InProject & "」・テンプレート名「" & _
+                   InTemplate & "」の行がありません。" & vbCrLf & _
+                   "（10_比較結果確認は変更していません）", vbExclamation, "確認"
+        Else
+            MsgBox "91_ProjectM・93_TemplateID に、年度「" & InYear & "」・上期下期「" & InHalf & _
+                   "」・テンプレート名「" & InTemplate & "」に当てはまるプロジェクトがありません。" & vbCrLf & _
+                   "（10_比較結果確認は変更していません）", vbExclamation, "確認"
+        End If
+        GoTo FINALLY
+
+    End If
+
+    '==============================================================
     ' 92_LocationID（マッピング生成ツールと同じ処理・全件）
     '   プロジェクトごとの事業所（project → basemaster を base_id で結合）
     '==============================================================
@@ -309,7 +363,7 @@ Public Sub 新旧比較()
     '==============================================================
     ' 転記先項目名・転記先座標の取得
     '==============================================================
-    '   base     ：年度・上期下期・テンプレート名（・プロジェクトID）で絞った転記先項目
+    '   base     ：対象の (project_id, template_id) と年月（上期 04・下期 10）で絞った転記先項目
     '   first_row：base を project_id → location_id → output_item_id で並べた1件目
     '   1件目と同じ project_id・location_id の行だけを取り出す
     '   （location_id が空（NULL）でも一致するよう is not distinct from で比べる）
@@ -317,10 +371,7 @@ Public Sub 新旧比較()
             "select pf.project_id, pf.location_id, pf.output_item_id, " & _
             "pf.item_name, pf.output_coordinate " & _
             "from sihon_egdata_pg_table_postingfield pf " & _
-            "inner join sihon_egdata_pg_table_template t " & _
-            "on pf.project_id = t.project_id and pf.template_id = t.template_id " & _
-            "where t.template_name = " & Q(InTemplate) & " " & _
-            ProjectCond & _
+            "where (pf.project_id, pf.template_id) in (" & ProjTplList & ") " & _
             "and replace(left(cast(pf.years as varchar), 7), '-', '/') = " & Q(YearMonth) & _
           "), first_row as (" & _
             "select project_id, location_id from base " & _
@@ -1051,6 +1102,119 @@ Private Function 本番接続確認(ByVal EnvName As String) As Boolean
         "操作内容を十分に確認したうえで実行してください。", _
         vbYesNo + vbExclamation + vbDefaultButton2, _
         "本番環境への接続") = vbYes)
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 93_TemplateID から template_id を引く（project_id・template_name が一致する行）
+'   見出し名で列を探す。見つからなければ空文字
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function テンプレートID取得(ByVal WS As Worksheet, ByVal ProjectID As String, _
+                                  ByVal TemplateName As String) As String
+
+    Dim ColPID As Long
+    Dim ColTID As Long
+    Dim ColName As Long
+    Dim LastRow As Long
+    Dim R As Long
+
+    ColPID = 見出し列(WS, "project_id")
+    ColTID = 見出し列(WS, "template_id")
+    ColName = 見出し列(WS, "template_name")
+    If ColPID = 0 Or ColTID = 0 Or ColName = 0 Then Exit Function
+
+    LastRow = 最終行(WS)
+
+    For R = 2 To LastRow
+        If CellText(WS.Cells(R, ColPID)) = ProjectID And CellText(WS.Cells(R, ColName)) = TemplateName Then
+            テンプレートID取得 = CellText(WS.Cells(R, ColTID))
+            Exit Function
+        End If
+    Next R
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 91_ProjectM から、年度・上期下期が一致するプロジェクトIDの配列を返す
+'   80_新旧比較ボタンが作る list_key（年度|上期下期|project_id）の先頭で判定
+'     例）年度 2026・上期 → list_key が「2026|上期|」で始まる行
+'   1件も無ければ要素0個の配列（For Each で回らない）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 対象プロジェクト一覧(ByVal WS As Worksheet, ByVal InYear As String, _
+                                    ByVal InHalf As String) As Variant
+
+    Dim ColKey As Long
+    Dim ColPID As Long
+    Dim LastRow As Long
+    Dim R As Long
+    Dim Head As String
+    Dim PIDText As String
+    Dim S As String
+
+    ColKey = 見出し列(WS, "list_key")
+    ColPID = 見出し列(WS, "project_id")
+
+    If ColKey > 0 And ColPID > 0 Then
+
+        Head = InYear & "|" & InHalf & "|"
+        LastRow = 最終行(WS)
+
+        For R = 2 To LastRow
+            If Left$(CellText(WS.Cells(R, ColKey)), Len(Head)) = Head Then
+                PIDText = CellText(WS.Cells(R, ColPID))
+                If PIDText <> "" Then
+                    If InStr(1, "|" & S & "|", "|" & PIDText & "|", vbBinaryCompare) = 0 Then
+                        If S <> "" Then S = S & "|"
+                        S = S & PIDText
+                    End If
+                End If
+            End If
+        Next R
+
+    End If
+
+    If S = "" Then
+        対象プロジェクト一覧 = Array()
+    Else
+        対象プロジェクト一覧 = Split(S, "|")
+    End If
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 使用範囲の最終行・最終列
+'   End(xlUp)・End(xlToLeft) は非表示の行・列（フィルターで隠れた行、
+'   91_ProjectM の list_key・half 列など）を飛ばしてしまうため、UsedRange で求める
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 最終行(ByVal WS As Worksheet) As Long
+    With WS.UsedRange
+        最終行 = .Row + .Rows.Count - 1
+    End With
+End Function
+
+Private Function 最終列(ByVal WS As Worksheet) As Long
+    With WS.UsedRange
+        最終列 = .Column + .Columns.Count - 1
+    End With
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 見出し（1行目）の列番号（小文字にして比べる。無ければ 0）
+'   非表示の列も探す
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 見出し列(ByVal WS As Worksheet, ByVal HeaderName As String) As Long
+
+    Dim LastCol As Long
+    Dim C As Long
+
+    LastCol = 最終列(WS)
+
+    For C = 1 To LastCol
+        If LCase$(Trim$(CStr(WS.Cells(1, C).Value))) = LCase$(HeaderName) Then
+            見出し列 = C
+            Exit Function
+        End If
+    Next C
 
 End Function
 '==================================================================
