@@ -7,11 +7,10 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・変更（UPDATE）の条件：80_比較設定 D2 が「電力」のときは、「電力」と「エネルギー」の template_id を対象にする
-'      where (project_id, template_id) in (('PJ…', '電力のTP'), ('PJ…', 'エネルギーのTP'), …)
-'      93_TemplateID にそのプロジェクトの「エネルギー」が無ければ「電力」だけ
-'      D2 が「エネルギー」のときは「エネルギー」だけ（今までどおり）。削除・追加は変えない
-'  ・SQL作成のメッセージに、変更の対象テンプレート（電力、エネルギー）を表示
+'  ・SQL作成のメッセージに「年度・上期下期」を表示（80ボタンと同じ）
+'  ・プロジェクトIDを指定していないときは「（指定なし）」だけを表示（プロジェクトIDの一覧は出さない）
+'  ・変更（UPDATE）の「（対象テンプレート：…）」の表示をやめた（条件の電力＋エネルギーは今までどおり）
+'  ・接続先を「開発環境DB」「検証環境DB」「本番環境DB」と表示（80ボタンと同じ）
 '  ・M81_新Excel調査票差し替え の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -181,7 +180,6 @@ Public Sub 新Excel調査票差し替え実行()
     Dim ProjLocList As String           ' ('PJ…', 'LO…'), …
     Dim UpdTplList As String            ' UPDATE 用の (project_id, template_id)（電力なら＋エネルギー）
     Dim ExtraTplID As String            ' 「エネルギー」の template_id
-    Dim UpdTplLabel As String           ' メッセージ用（UPDATE の対象テンプレート名）
     Dim LocList As String
     Dim LocCount As Long
     Dim LocationCount As Long           ' 事業所の合計（プロジェクト×事業所）
@@ -328,7 +326,6 @@ Public Sub 新Excel調査票差し替え実行()
                     ExtraTplID = テンプレートID取得(ThisWorkbook.Worksheets(SHEET_TEMPLATE), CStr(PID), TEMPLATE_ENERGY)
                     If ExtraTplID <> "" Then
                         UpdTplList = UpdTplList & ", (" & Q(CStr(PID)) & ", " & Q(ExtraTplID) & ")"
-                        UpdTplLabel = TEMPLATE_POWER & "、" & TEMPLATE_ENERGY
                     End If
                 End If
                 If ProjLocList <> "" Then ProjLocList = ProjLocList & ", "
@@ -347,7 +344,7 @@ Public Sub 新Excel調査票差し替え実行()
                  "」・テンプレート名「" & InTemplate & "」に当てはまるプロジェクトがありません。" & vbCrLf
     End If
 
-    If InProject = "" Then ProjectLabel = "（指定なし）→ " & ProjectLabel
+    If InProject = "" Then ProjectLabel = "（指定なし）"
 
     MaxID = CellText(ThisWorkbook.Worksheets(SHEET_OUTPUT_ID).Range("A2"))
     If Not 転記先項目ID分解(MaxID, IdPrefix, IdDigits, IdNumber) Then
@@ -579,11 +576,11 @@ Public Sub 新Excel調査票差し替え実行()
     ' SQL作成の結果（ここまでで H列に SQL が入っている）
     '==============================================================
     SQL = "SQL文の作成が完了しました（" & SQL_COL & "列）。" & vbCrLf & vbCrLf & _
+          "年度：" & InYear & "　上期下期：" & InHalf & vbCrLf & _
           "プロジェクトID：" & ProjectLabel & vbCrLf & "テンプレート名：" & InTemplate & vbCrLf & _
           "対象年月（追加）：" & InYear & "/04～" & (CLng(InYear) + 1) & "/03" & vbCrLf & vbCrLf & _
           "追加（INSERT）：" & AddCount & "件" & vbCrLf & _
-          "変更（UPDATE）：" & ChangeCount & "件" & _
-          IIf(ChangeCount > 0 And UpdTplLabel <> "", "（対象テンプレート：" & UpdTplLabel & "）", "") & vbCrLf & _
+          "変更（UPDATE）：" & ChangeCount & "件" & vbCrLf & _
           "削除（DELETE）：" & DeleteCount & "件（マッピング → 転記先項目マスタの2文）"
     If AddCount > 0 Then
         SQL = SQL & vbCrLf & vbCrLf & _
@@ -614,7 +611,7 @@ Public Sub 新Excel調査票差し替え実行()
     End Select
 
     Ans = MsgBox(SQL & vbCrLf & vbCrLf & _
-                 "接続先：" & EnvName & "環境" & vbCrLf & _
+                 "接続先：" & EnvName & "環境DB" & vbCrLf & _
                  "続けて、このSQLをDBに実行しますか？" & vbCrLf & _
                  "（「いいえ」なら SQL を作っただけで終了します）", _
                  vbYesNo + vbQuestion + vbDefaultButton2, "SQL実行")
@@ -758,7 +755,8 @@ Public Sub 新Excel調査票差し替え実行()
     '   94_outputItemID はわざと更新しない（同じ SQL をもう一度実行しようとしたときに、
     '   上の最大値チェックで止めるため）。続けて作業するときは 80ボタンを押し直す
     '--------------------------------------------------------------
-    SQL = "DBへの実行が完了しました。（" & EnvName & "環境・" & ProcTime & "秒）" & vbCrLf & vbCrLf & _
+    SQL = "DBへの実行が完了しました。（" & ProcTime & "秒）" & vbCrLf & vbCrLf & _
+          "接続先：" & EnvName & "環境DB" & vbCrLf & vbCrLf & _
           "追加（INSERT）：" & InsTotal & "レコード" & _
           IIf(AddCount > 0, "（転記先項目ID " & FirstID & " ～ " & LastID & " の範囲）", "") & vbCrLf & _
           "変更（UPDATE）：" & UpdTotal & "レコード" & vbCrLf & _
