@@ -7,11 +7,11 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・④DB実行を追加（SQL を H列に作ったあと、続けて実行するか確認。初期選択は「いいえ」）
-'      接続先 MENU!AR3、本番は警告、トランザクション（失敗したら全部ロールバック）
-'      実行前データを 99_BackupData に xlsx で保存してから実行
-'      実行順：削除（マッピング → 転記先項目マスタ）→ 変更 → 追加
-'      追加がある場合、DB の転記先項目IDの最大値が 94 シートと違えば実行しない（二重登録防止）
+'  ・変更（UPDATE）で F列（新転記先座標）が入っているとき、座標を年度の12か月分だけ月ごとに更新する
+'      set output_coordinate = case years when '2026/04' then 'D15' when '2026/05' then 'E15' …
+'                                         when '2027/03' then 'I15' else output_coordinate end
+'      item_name は今までどおり全月を E列に更新。1行につき UPDATE 文1回
+'  ・「変更」の F列が「D4」のようなセル番地でないときは入力エラー
 '  ・M81_新Excel調査票差し替え の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -58,7 +58,10 @@
 '     変更・削除は years を条件にしない。追加は 80_比較設定の年度の4月～翌年3月の12か月分を作る
 '     ・変更（UPDATE）：
 '         条件 (project_id, template_id)＝対象プロジェクトとそのテンプレート、item_name＝A列（years は指定しない。全事業所・全月）
-'         item_name を E列にする。F列が入っていれば output_coordinate も F列にする
+'         item_name を E列にする（全月）
+'         F列が入っていれば、output_coordinate を年度の12か月分だけ月ごとに更新（CASE 式。1回の UPDATE）
+'           F列を起点に、行はそのまま列をずらす（INSERT と同じ。D15 → 4月・10月 D15、5月・11月 E15 …
+'           9月・3月 I15）。年度外の月は今の座標のまま
 '     ・削除（DELETE）：2文を改行でつないで書く（①→②の順に実行する）
 '         ① マッピング（sihon_egdata_pg_table_mapping）を行ごと削除
 '            条件 (project_id, template_id)＝対象プロジェクトとそのテンプレート、
@@ -150,6 +153,9 @@ Private Const S_COPY_COLS As String = "s.project_id, s.template_id, s.location_i
 ' 転記先座標の列のずらし方（4月～3月の順）。上期 4～9月・下期 10～3月で同じ列を使う
 '   例）F列が D4 → 4月 D4、5月 E4 … 9月 I4、10月 D4、11月 E4 … 3月 I4
 Private Const MONTH_COL_OFFSETS As String = "0,1,2,3,4,5,0,1,2,3,4,5"
+
+' years の比べ方（2026/04・2026/04/01・2026-04-01 のどの形でも「2026/04」にそろえる）
+Private Const YM_EXPR As String = "replace(left(cast(years as varchar), 7), '-', '/')"
 
 Public Sub 新Excel調査票差し替え実行()
 
@@ -412,6 +418,12 @@ Public Sub 新Excel調査票差し替え実行()
             Case KIND_CHANGE
                 If OldName = "" Then ErrMsg = ErrMsg & "・" & RowNo & "行目：「変更」ですが、A列 転記先項目名が空欄です。" & vbCrLf
                 If NewName = "" Then ErrMsg = ErrMsg & "・" & RowNo & "行目：「変更」ですが、E列 新転記先項目名が空欄です。" & vbCrLf
+                If NewCoord <> "" Then
+                    If 座標分解(NewCoord, CoordCol, CoordRow) = False Then
+                        ErrMsg = ErrMsg & "・" & RowNo & "行目：F列 新転記先座標「" & NewCoord & _
+                                 "」は「D4」のようなセル番地で入力してください。" & vbCrLf
+                    End If
+                End If
                 ChangeCount = ChangeCount + 1
             Case KIND_DELETE
                 If OldName = "" Then
@@ -469,7 +481,7 @@ Public Sub 新Excel調査票差し替え実行()
 
             Case KIND_CHANGE
                 SQL = "update " & TBL_POSTING & " set item_name = " & Q(NewName)
-                If NewCoord <> "" Then SQL = SQL & ", output_coordinate = " & Q(NewCoord)
+                If NewCoord <> "" Then SQL = SQL & ", output_coordinate = " & 月別座標CASE(CLng(InYear), NewCoord)
                 SQL = SQL & " " & CondPT & " and item_name = " & Q(OldName) & ";"
                 OutArr(R, 1) = SQL
 
@@ -1130,6 +1142,46 @@ Private Function 月別座標一覧(ByVal FiscalYear As Long, ByVal StartCoord A
     Next i
 
     月別座標一覧 = S
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' UPDATE 用：月ごとの転記先座標を CASE 式にして返す（1回の UPDATE で12か月分を更新するため）
+'   年度の4月～翌年3月の years は、F列を起点に列をずらした座標にする（INSERT と同じずらし方）
+'   それ以外の years は今の座標のまま（else output_coordinate）
+'     例）2026・D15 →
+'       case replace(left(cast(years as varchar), 7), '-', '/')
+'         when '2026/04' then 'D15' when '2026/05' then 'E15' … when '2026/09' then 'I15'
+'         when '2026/10' then 'D15' … when '2027/03' then 'I15'
+'         else output_coordinate end
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 月別座標CASE(ByVal FiscalYear As Long, ByVal StartCoord As String) As String
+
+    Dim Offsets As Variant
+    Dim StartCol As Long
+    Dim StartRow As Long
+    Dim i As Long
+    Dim Y As Long
+    Dim M As Long
+    Dim S As String
+
+    Offsets = Split(MONTH_COL_OFFSETS, ",")
+    If Not 座標分解(StartCoord, StartCol, StartRow) Then Exit Function
+
+    S = "case " & YM_EXPR
+    For i = 0 To 11
+        M = 4 + i
+        Y = FiscalYear
+        If M > 12 Then
+            M = M - 12
+            Y = Y + 1
+        End If
+        S = S & " when " & Q(Y & "/" & Format$(M, "00")) & _
+                " then " & Q(列名(StartCol + CLng(Offsets(i))) & StartRow)
+    Next i
+    S = S & " else output_coordinate end"
+
+    月別座標CASE = S
 
 End Function
 
