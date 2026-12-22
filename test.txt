@@ -9,9 +9,9 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・転記先項目を取る SELECT 文に、output_determination_flg が「2」の行を除く条件を追加
-'      and cast(pf.output_determination_flg as varchar) is distinct from '2'
-'      （文字・数値どちらの型でも比べられるよう文字にしてから比べる。空（NULL）の行は除かない）
+'  ・D2 テンプレート名が「エネルギー」のときだけ、転記先項目を取る SELECT 文で
+'    output_file_no が「1」「2」の行を除く（空（NULL）の行は除かない）
+'      and coalesce(trim(cast(pf.output_file_no as varchar)), '') not in ('1', '2')
 '  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -64,6 +64,7 @@
 '               template_id ：93_TemplateID で プロジェクトID＋D2 テンプレート名 から引く
 '               当てはまるプロジェクトが無ければメッセージを出して終了（10_比較結果確認は変えない）
 '             output_determination_flg が「2」の行は除く（空（NULL）の行は残す）
+'             D2 が「エネルギー」のときだけ、output_file_no が「1」「2」の行も除く（空（NULL）の行は残す）
 '             years ＝ 上期なら「A2/04」、下期なら「A2/10」
 '               （years が 2026/04・2026/04/01・2026-04-01 のどの形でも一致するよう、
 '                 先頭7文字の「-」を「/」に置き換えて比べる）
@@ -90,6 +91,7 @@ Option Explicit
 
 Private Const SHEET_SETTING As String = "80_新旧比較"
 Private Const SQL_OUT_CELL As String = "H1"                   ' 確認用：転記先項目を取る SELECT 文を書くセル（80_新旧比較）
+Private Const TEMPLATE_ENERGY As String = "エネルギー"        ' このテンプレートのときだけ output_file_no 1・2 を除く
 Private Const SHEET_RESULT As String = "10_比較結果確認"
 Private Const SHEET_PROJECT As String = "91_ProjectM"
 Private Const SHEET_TEMPLATE As String = "93_TemplateID"
@@ -138,6 +140,7 @@ Public Sub 新旧比較()
     Dim PID As Variant
     Dim TemplateID As String
     Dim ProjTplList As String       ' ('PJ…', 'TP…'), …（SQL の (project_id, template_id) in 用）
+    Dim FileNoCond As String        ' output_file_no の条件（「エネルギー」のときだけ）
     Dim ProjectCount As Long
     Dim ProjectLabel As String      ' メッセージ用のプロジェクトID表示
     Dim InTemplate As String
@@ -364,12 +367,19 @@ Public Sub 新旧比較()
     '   first_row：base を project_id → location_id → output_item_id で並べた1件目
     '   1件目と同じ project_id・location_id の行だけを取り出す
     '   （location_id が空（NULL）でも一致するよう is not distinct from で比べる）
+    ' テンプレート名が「エネルギー」のときだけ、output_file_no が 1・2 の行を除く（空（NULL）の行は残す）
+    FileNoCond = ""
+    If InTemplate = TEMPLATE_ENERGY Then
+        FileNoCond = "and coalesce(trim(cast(pf.output_file_no as varchar)), '') not in ('1', '2') "
+    End If
+
     SQL = "with base as (" & _
             "select pf.project_id, pf.location_id, pf.output_item_id, " & _
             "pf.item_name, pf.output_coordinate " & _
             "from sihon_egdata_pg_table_postingfield pf " & _
             "where (pf.project_id, pf.template_id) in (" & ProjTplList & ") " & _
             "and cast(pf.output_determination_flg as varchar) is distinct from '2' " & _
+            FileNoCond & _
             "and replace(left(cast(pf.years as varchar), 7), '-', '/') = " & Q(YearMonth) & _
           "), first_row as (" & _
             "select project_id, location_id from base " & _
