@@ -5,19 +5,19 @@
 '   2. 80_新旧比較シートの A2～D2 を条件に、転記先項目マスタ
 '      （sihon_egdata_pg_table_postingfield）から
 '      転記先項目名（item_name）・転記先座標（output_coordinate）を取得し、
-'      10_比較結果確認シートの A2 から貼り付ける
+'      10_比較結果確認シートの B2 から貼り付けて、新Excel調査票と項目IDで比較する
 '==================================================================
 '
 '【今回の変更】
-'  ・新Excel調査票フォルダに複数のファイルがあっても、ファイル名に
-'      80_新旧比較の D2 テンプレート名 と B2 上期下期 の両方を含むファイルを選んで取り込む
-'      （全角半角・空白の違いは無視。当てはまるファイルが0個、または2個以上なら
-'        ファイル名を表示して、DBに接続せずに終了）
-'  ・前回からの続き：DBに接続する前に、新Excel調査票ファイルを自動で取り込む
-'      場所：このブックと同じ場所の「新Excel調査票」フォルダ
-'      A列の式 =IF(コントロール!B2=TRUE,"項目名",項目ID) から両方を求め、
-'      「新Excel調査票」シートの A列に項目名、B列に項目ID を書く（シートが無ければ作る）
-'  ・比較のしかたは今までどおり項目名（項目IDでの比較は次の段階）
+'  ・新Excel調査票との比較を、項目名から項目IDに変更
+'      DBの転記先項目名 →「e-Info項目ID」シートで項目IDを引く → 新Excel調査票の項目IDと紐づけ、
+'      項目名と座標を比べる（違う値は赤太字。項目IDが新Excel調査票に無ければ「削除」）
+'  ・「e-Info項目ID」シートが無い・空・途中でもエラーにしない（引けない行は A列が空欄で「確認必要」）
+'  ・10_比較結果確認の列を変更（初回だけ、ボタンを押したときに自動で列を挿入する）
+'      A 項目ID／B 転記先項目名／C 転記先座標／D 一次判定／E 処理分類／
+'      F 新項目ID／G 新転記先項目名／H 新転記先座標（81ボタンの SQL は J列）
+'      ※10シートのシートモジュールと M81 も、新しい列に合わせた版に貼り替えるまで
+'        E～H列の手入力と 81ボタンは使わない
 '  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -44,13 +44,15 @@
 '        SHEET_TEMPLATE = "93_TemplateID"
 '        SHEET_LOCATION = "92_LocationID"
 '        SHEET_OUTPUT_ID = "94_outputItemID"  （転記先項目IDの最大値。A1 見出し・A2 値）
+'        SHEET_INFO     = "e-Info項目ID"     （転記先項目名 → 旧項目ID。無くても動く）
+'                         列は見出し「…項目名」「…項目ID」で探す。違うときは INFO_NAME_COL・INFO_ID_COL に列名を入れる
 '        SHEET_NEW      = "新Excel調査票"     （A 項目名・B 項目ID。無ければ自動で作る）
 '    ・MENU シートの AR3（接続先 1 開発／2 検証／3 本番）を使う
 '
 '  手順4　動作確認
 '    ・MENU で接続先（AR3）を選ぶ
 '    ・80_新旧比較の A2 年度、B2 上期下期、D2 テンプレート名（必須）、C2 プロジェクトID（任意）を入れて
-'      ボタンを押す → 10_比較結果確認シートの A2 以降に 転記先項目名・転記先座標 が入る
+'      ボタンを押す → 10_比較結果確認シートの2行目以降に結果が入る
 '
 '【動き】
 '  1. MENU!AR3 で接続先を決める（本番のときは警告。「いいえ」で終了）
@@ -81,11 +83,13 @@
 '             並べた1件目と同じ project_id・location_id の行だけに絞る
 '             （1件目の事業所の項目だけを取る）
 '       並び：output_item_id
-'  5. 10_比較結果確認シートの2行目以降をクリア（値・罫線）し、A2 から貼り付け（文字列として）
-'     新Excel調査票の A列と照合して C列に一次判定、D列に処理分類（変更／削除）、
-'     E列に新転記先項目名、F列に新転記先座標を書き、
-'     A～F列に罫線を引いて、一次判定で行に色を付ける（更新不要：グレー／更新必要：黄色）
-'     B1 に見出しを設定（上期 →「転記先座標(4月)」／下期 →「転記先座標(10月)」）
+'  5. 10_比較結果確認シートの2行目以降をクリア（値・罫線・色）し、B2 から貼り付け（文字列として）
+'     「e-Info項目ID」シートで項目IDを引いて A列に書き、新Excel調査票の項目IDと照合する
+'       更新不要：項目名・座標とも同じ　→ 処理分類は空欄
+'       更新必要：項目名か座標が違う　　→ 処理分類「変更」。違う値は新旧とも赤太字
+'       削除対象：項目IDが新Excel調査票に無い → 処理分類「削除」
+'       確認必要：項目IDが引けない　　　→ 処理分類は空欄
+'     C1 に見出しを設定（上期 →「転記先座標(4月)」／下期 →「転記先座標(10月)」）
 '  6. MENU の P8 に接続した環境、S8 に処理時間を書く
 '  7. 件数を表示。91以降のシートは非表示に戻す
 '
@@ -108,26 +112,33 @@ Private Const SHEET_LOCATION As String = "92_LocationID"
 Private Const SHEET_OUTPUT_ID As String = "94_outputItemID"   ' 転記先項目IDの最大値（A1 見出し・A2 値）
 Private Const OUTPUT_ID_ZERO As String = "OU0000000000"       ' OU00 で始まる ID が1件も無いときに書く値
 Private Const SHEET_NEW As String = "新Excel調査票"        ' 新レイアウト（A 項目名・B 項目ID。ファイルから自動で取り込む）
+Private Const SHEET_INFO As String = "e-Info項目ID"         ' 転記先項目名 → 旧項目ID（無い・空でもエラーにしない）
+Private Const INFO_NAME_COL As String = ""                 ' ↑の項目名の列（例 "B"。2つとも空欄なら見出しで探す）
+Private Const INFO_ID_COL As String = ""                   ' ↑の項目IDの列（例 "A"）
 Private Const NEW_FOLDER As String = "新Excel調査票"       ' 調査票ファイルを置くフォルダ（このブックと同じ場所）
 Private Const NEW_CONTROL_SHEET As String = "コントロール" ' 調査票ファイルの、項目名／項目IDを切り替えるシート
 Private Const NEW_SRC_SHEET As String = ""                 ' 調査票ファイルの読み取るシート名（空欄なら自動で探す）
 
-' 10_比較結果確認 C列の判定
+' 10_比較結果確認 D列の一次判定
 Private Const MSG_NO_CHANGE As String = "更新不要：項目名、座標変更無し"
 Private Const MSG_COORD_CHANGE As String = "更新必要：項目名変更無し、座標変更あり"
-Private Const MSG_NOT_FOUND As String = "確認必要：一致する項目名なし"
+Private Const MSG_NAME_CHANGE As String = "更新必要：項目名変更あり、座標変更無し"
+Private Const MSG_BOTH_CHANGE As String = "更新必要：項目名、座標変更あり"
+Private Const MSG_DELETE As String = "削除対象：新Excel調査票に項目IDなし"
+Private Const MSG_NO_ID As String = "確認必要：e-Info項目IDに登録なし"
+Private Const MSG_MULTI_ID As String = "確認必要：e-Info項目IDに同じ項目名が複数あり"
 
-' 10_比較結果確認 D列の処理分類
-Private Const KIND_CHANGE As String = "変更"     ' 更新必要（座標変更）・確認必要（一致する項目名なし）のとき
-Private Const KIND_DELETE As String = "削除"     ' （今は未使用。削除の判定を作るときに使う）
-Private Const NEW_COORD_COL As String = "D"     ' 新転記先座標の列名（F列に「D」＋新Excel調査票の行を書く）
+' 10_比較結果確認 E列の処理分類
+Private Const KIND_CHANGE As String = "変更"     ' 項目IDは一致、項目名か座標が違うとき
+Private Const KIND_DELETE As String = "削除"     ' 項目IDが新Excel調査票に無いとき
+Private Const NEW_COORD_COL As String = "D"     ' 新転記先座標の列名（H列に「D」＋新Excel調査票の行を書く）
 
 Private Const RESULT_FIRST_ROW As Long = 2      ' 10_比較結果確認シートの貼り付け開始行
-Private Const RESULT_COLS As String = "A:B"     ' 貼り付ける列（転記先項目名・転記先座標）
+Private Const RESULT_COLS As String = "B:C"     ' 貼り付ける列（転記先項目名・転記先座標）
 Private Const EXTRA_BORDER_ROWS As Long = 10    ' 貼り付けた行の下に、罫線だけ追加で引く行数
-Private Const TABLE_LAST_COL As String = "F"    ' 罫線・色付けの最終列（列を増やしたらここを直す）
+Private Const TABLE_LAST_COL As String = "H"    ' 罫線・色付けの最終列（列を増やしたらここを直す）
 
-' 一次判定（C列）での行の色
+' 一次判定（D列）での行の色
 '   更新不要：グレー（背景 #D9D9D9、文字 #808080）／更新必要：黄色（背景 #FFFF00）
 Private Const COLOR_NO_CHANGE_BACK As Long = &HD9D9D9      ' RGB(217,217,217)
 Private Const COLOR_NO_CHANGE_FONT As Long = &H808080      ' RGB(128,128,128)
@@ -161,8 +172,13 @@ Public Sub 新旧比較()
     Dim SQL As String
     Dim LastRow As Long
     Dim HitCount As Long
-    Dim NoChangeCount As Long       ' 項目名・座標とも変更なし
-    Dim CoordChangeCount As Long    ' 項目名は同じ、座標（行）が違う
+    Dim Cnt(1 To 7) As Long         ' 一次判定ごとの件数（JudgeText の番号）
+    Dim CntText As String
+    Dim J As Long
+    Dim NewOnlyCount As Long        ' 新Excel調査票だけにある項目IDの数
+    Dim InfoDict As Object          ' 項目名 → 旧項目ID（e-Info項目ID シート）
+    Dim InfoNote As String          ' e-Info項目ID シートの読み込み結果（メッセージ用）
+    Dim InfoCount As Long
     Dim ErrNo As Long
     Dim ErrDesc As String
     Dim StartTime As Single
@@ -259,6 +275,11 @@ Public Sub 新旧比較()
     ' 新Excel調査票の取り込み（DBに接続する前。失敗したらここで終了）
     '==============================================================
     If Not 新調査票取込(InTemplate, InHalf, NewFileName, NewItemCount) Then GoTo FINALLY
+
+    ' e-Info項目ID シートの読み込み（無い・空でも続ける）
+    Set InfoDict = CreateObject("Scripting.Dictionary")
+    InfoDict.CompareMode = 0
+    InfoCount = 旧項目ID辞書(InfoDict, InfoNote)
 
     Application.ScreenUpdating = False
     Application.StatusBar = "DBからデータを取得しています…（" & EnvName & "）"
@@ -421,9 +442,13 @@ Public Sub 新旧比較()
     Set Rs = Conn.Execute(SQL)
 
     '==============================================================
-    ' 10_比較結果確認シート：2行目以降をクリアして A2 に貼り付け
+    ' 10_比較結果確認シート：2行目以降をクリアして B2 に貼り付け
     '==============================================================
+    ' 書いている間、10シートの Worksheet_Change を動かさない（最後に元に戻す）
+    Application.EnableEvents = False
+
     If WS_Res.FilterMode Then WS_Res.ShowAllData
+    結果シート列合わせ WS_Res
 
     With WS_Res.UsedRange
         LastRow = .Row + .Rows.Count - 1
@@ -435,18 +460,25 @@ Public Sub 新旧比較()
             .Borders.LineStyle = xlNone
             .Interior.Pattern = xlNone
             .Font.ColorIndex = xlAutomatic
+            .Font.Bold = False
         End With
     End If
 
-    ' B1 の見出し：上期なら「転記先座標(4月)」、下期なら「転記先座標(10月)」
+    ' C1 の見出し：上期なら「転記先座標(4月)」、下期なら「転記先座標(10月)」
     If InHalf = "上期" Then
-        WS_Res.Range("B1").Value = "転記先座標(4月)"
+        WS_Res.Range("C1").Value = "転記先座標(4月)"
     Else
-        WS_Res.Range("B1").Value = "転記先座標(10月)"
+        WS_Res.Range("C1").Value = "転記先座標(10月)"
     End If
 
-    ' C1 の見出し（C列は一次判定）
-    WS_Res.Range("C1").Value = "一次判定"
+    ' 見出し（手で付けた見出しがある列は、そのまま残す）
+    WS_Res.Range("A1").Value = "項目ID"
+    If CellText(WS_Res.Range("B1")) = "" Then WS_Res.Range("B1").Value = "転記先項目名"
+    WS_Res.Range("D1").Value = "一次判定"
+    If CellText(WS_Res.Range("E1")) = "" Then WS_Res.Range("E1").Value = "処理分類"
+    WS_Res.Range("F1").Value = "新項目ID"
+    If CellText(WS_Res.Range("G1")) = "" Then WS_Res.Range("G1").Value = "新転記先項目名"
+    If CellText(WS_Res.Range("H1")) = "" Then WS_Res.Range("H1").Value = "新転記先座標"
 
     ' A列を表示（前の版で A列を非表示にしていた場合に戻す）
     WS_Res.Columns("A").Hidden = False
@@ -457,7 +489,7 @@ Public Sub 新旧比較()
     ' 貼り付けた件数（項目名が空の行も数えるため、CopyFromRecordset の戻り値を使う）
     HitCount = 0
     If Not Rs.EOF Then
-        HitCount = WS_Res.Range("A" & RESULT_FIRST_ROW).CopyFromRecordset(Rs)
+        HitCount = WS_Res.Range("B" & RESULT_FIRST_ROW).CopyFromRecordset(Rs)
     End If
 
     Rs.Close
@@ -465,9 +497,9 @@ Public Sub 新旧比較()
     Conn.Close
     Set Conn = Nothing
 
-    ' 新Excel調査票の A列と照合し、C列に判定を書く
+    ' 項目IDを付けて新Excel調査票と照合し、A列・D～H列に書く
     If HitCount > 0 Then
-        新調査票照合 WS_Res, ThisWorkbook.Worksheets(SHEET_NEW), HitCount, NoChangeCount, CoordChangeCount
+        新調査票照合 WS_Res, ThisWorkbook.Worksheets(SHEET_NEW), InfoDict, HitCount, Cnt, NewOnlyCount
     End If
 
     ' 罫線：貼り付けた範囲＋下に EXTRA_BORDER_ROWS 行（手で追加する行の分）
@@ -483,6 +515,8 @@ Public Sub 新旧比較()
     If HitCount > 0 Then
         一次判定色付け WS_Res, HitCount
     End If
+
+    Application.EnableEvents = True
 
     '==============================================================
     ' 結果をMENUに転記（P8：接続した環境　S8：処理時間（秒））
@@ -512,18 +546,19 @@ Public Sub 新旧比較()
                "テンプレート名：" & InTemplate, _
                vbExclamation, "完了"
     Else
+        For J = 1 To 7
+            If J <= 6 Or Cnt(J) > 0 Then CntText = CntText & "・" & JudgeText(J) & "：" & Cnt(J) & "件" & vbCrLf
+        Next J
         MsgBox "新旧比較データの取得が完了しました。" & vbCrLf & vbCrLf & _
                "接続先：" & EnvName & "環境DB" & vbCrLf & _
                "年度：" & InYear & "　上期下期：" & InHalf & "（" & YearMonth & "）" & vbCrLf & _
                "プロジェクトID：" & ProjectLabel & vbCrLf & _
                "テンプレート名：" & InTemplate & vbCrLf & vbCrLf & _
                "新Excel調査票：" & NewFileName & "（" & NewItemCount & "項目）" & vbCrLf & _
+               SHEET_INFO & "：" & InfoNote & vbCrLf & _
                "取得件数：" & HitCount & "件" & vbCrLf & vbCrLf & _
                "新Excel調査票との照合結果" & vbCrLf & _
-               "・" & MSG_NO_CHANGE & "：" & NoChangeCount & "件" & vbCrLf & _
-               "・" & MSG_COORD_CHANGE & "：" & CoordChangeCount & "件" & vbCrLf & _
-               "・" & MSG_NOT_FOUND & "：" & _
-                   (HitCount - NoChangeCount - CoordChangeCount) & "件", _
+               CntText & IIf(InfoCount > 0, "（新Excel調査票だけにある項目ID：" & NewOnlyCount & "件）", ""), _
                vbInformation, "完了"
     End If
 
@@ -553,6 +588,8 @@ ERR_HANDLER:
     Set WS_Set = Nothing
     Set WS_Res = Nothing
 
+    Application.EnableEvents = True
+
     ' エラーで途中終了した場合も、91以降のシートは非表示にしておく
     参照シート非表示
 
@@ -564,166 +601,356 @@ ERR_HANDLER:
 End Sub
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 新Excel調査票との照合（10_比較結果確認 C列に一次判定、D列に処理分類、E・F列に新しい項目名・座標を書く）
-'   10_比較結果確認 A列（転記先項目名）と同じ文字列を、新Excel調査票の A列から探す
-'     ・見つかり、その行番号＝B列（転記先座標）の行番号 → C「更新不要：項目名、座標変更無し」　D～F 空欄
-'     ・見つかったが、行番号が違う                     → C「更新必要：項目名変更無し、座標変更あり」
-'                                                        D「変更」　E 新Excel調査票の項目名　F「D」＋行（例：D15）
-'     ・見つからない（項目名が空の行も含む）           → C「確認必要：一致する項目名なし」　D「変更」（E列のプルダウンで新しい項目名を選ぶ想定）
-'   ※項目名は 比較用項目名 で揃えてから完全一致で比べる
-'     （スペース・改行を取り除き、英数字・記号・スペースの全角を半角に揃える。大文字・小文字は区別する）
-'     照合だけに使い、10_比較結果確認・新Excel調査票の文字は書き換えない（E列にはセルの文字のまま書く）
-'   ※新Excel調査票に同じ項目名が複数ある場合、どれか1つでも行番号が一致すれば「更新不要」
-'   ※座標の行番号は、B列の最初のセル番地の末尾の数字（例：C15 → 15、$C$15 → 15、
-'     C15:D16 → 15）。数字が無い座標は「座標変更あり」とする
+' 10_比較結果確認の列を、項目IDありの並びにする（前の版の並びのときだけ、1回だけ動く）
+'   前の版：A 項目名・B 座標・C 一次判定・D 処理分類・E 新項目名・F 新座標・H SQL
+'   今の版：A 項目ID・B 項目名・C 座標・D 一次判定・E 処理分類・F 新項目ID・G 新項目名・H 新座標・J SQL
+'   列を挿入してずらすので、E列・D列に設定した入力規則（プルダウン）も一緒に移る
+'   ・B1 が「転記先座標」で始まる → A列の左に1列挿入
+'   ・そのうえで F1 が項目名の見出し → F列の左に1列挿入
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Sub 新調査票照合(ByVal WS_Res As Worksheet, ByVal WS_New As Worksheet, _
-                         ByVal HitCount As Long, _
-                         ByRef NoChangeCount As Long, ByRef CoordChangeCount As Long)
+Private Sub 結果シート列合わせ(ByVal WS_Res As Worksheet)
 
-    Dim Dict As Object
-    Dim NewData As Variant
-    Dim ResData As Variant
-    Dim OutArr() As Variant
-    Dim LastRow As Long
-    Dim R As Long
-    Dim Key As String
-    Dim RowNo As Long
-    Dim NewRow As Long
+    Dim Moved As Boolean
 
-    NoChangeCount = 0
-    CoordChangeCount = 0
-
-    '--------------------------------------------------------------
-    ' 新Excel調査票 A列：項目名 → 「|行|行|…|」の辞書を作る
-    '--------------------------------------------------------------
-    Set Dict = CreateObject("Scripting.Dictionary")
-    Dict.CompareMode = 0        ' 大文字・小文字を区別（完全一致）
-
-    With WS_New.UsedRange
-        LastRow = .Row + .Rows.Count - 1
-    End With
-
-    If LastRow >= 1 Then
-        If LastRow = 1 Then
-            ReDim NewData(1 To 1, 1 To 1)
-            NewData(1, 1) = WS_New.Range("A1").Value
-        Else
-            NewData = WS_New.Range("A1:A" & LastRow).Value
-        End If
-
-        For R = 1 To LastRow
-            If Not IsError(NewData(R, 1)) Then
-                Key = 比較用項目名(CStr(NewData(R, 1)))
-                If Key <> "" Then
-                    If Dict.Exists(Key) Then
-                        Dict(Key) = Dict(Key) & R & "|"
-                    Else
-                        Dict.Add Key, "|" & R & "|"
-                    End If
-                End If
-            End If
-        Next R
+    If Left$(CellText(WS_Res.Range("B1")), 5) = "転記先座標" Then
+        WS_Res.Columns(1).Insert Shift:=xlToRight, CopyOrigin:=xlFormatFromRightOrBelow
+        WS_Res.Columns(1).Validation.Delete
+        WS_Res.Columns(1).ColumnWidth = 16
+        Moved = True
     End If
 
-    '--------------------------------------------------------------
-    ' 10_比較結果確認 A～B列を照合し、C列（判定）・D列（新しい座標）に書く
-    '--------------------------------------------------------------
-    ResData = WS_Res.Range("A" & RESULT_FIRST_ROW & ":B" & (RESULT_FIRST_ROW + HitCount - 1)).Value
-    ReDim OutArr(1 To HitCount, 1 To 4)     ' 1：C列 一次判定　2：D列 処理分類　3：E列 新転記先項目名　4：F列 新転記先座標
-
-    For R = 1 To HitCount
-
-        ' 一致する項目名が見つからなければ「確認必要」「変更」のまま（項目名が空の行も含む）
-        OutArr(R, 1) = MSG_NOT_FOUND
-        OutArr(R, 2) = KIND_CHANGE
-        OutArr(R, 3) = ""
-        OutArr(R, 4) = ""
-
-        If IsError(ResData(R, 1)) Then GoTo NEXT_R
-        Key = 比較用項目名(CStr(ResData(R, 1)))
-        If Key = "" Then GoTo NEXT_R
-        If Not Dict.Exists(Key) Then GoTo NEXT_R
-
-        If IsError(ResData(R, 2)) Then
-            RowNo = 0
-        Else
-            RowNo = 座標行番号(CStr(ResData(R, 2)))
-        End If
-
-        If RowNo > 0 And InStr(1, Dict(Key), "|" & RowNo & "|", vbBinaryCompare) > 0 Then
-            ' 更新不要：処理分類・新項目名・新座標は空欄
-            OutArr(R, 1) = MSG_NO_CHANGE
-            OutArr(R, 2) = ""
-            NoChangeCount = NoChangeCount + 1
-        Else
-            ' 更新必要（項目名変更無し、座標変更あり）
-            '   新Excel調査票で見つかった行（複数あるときは最初の行）を使う
-            '   Dict(Key) は「|行|行|…|」なので、Split の 1番目が最初の行
-            NewRow = CLng(Split(Dict(Key), "|")(1))
-            OutArr(R, 1) = MSG_COORD_CHANGE
-            OutArr(R, 2) = KIND_CHANGE
-            ' E列：新Excel調査票 A列の項目名（揃える前の、セルに書かれたままの文字）
-            OutArr(R, 3) = Trim$(CStr(NewData(NewRow, 1)))
-            ' F列：「D」＋新Excel調査票の行
-            OutArr(R, 4) = NEW_COORD_COL & NewRow
-            CoordChangeCount = CoordChangeCount + 1
-        End If
-
-NEXT_R:
-    Next R
-
-    ' C～F列に書く（E・F列は文字列として。項目名や座標が数式・数値に変わらないように）
-    With WS_Res.Range("C" & RESULT_FIRST_ROW & ":F" & (RESULT_FIRST_ROW + HitCount - 1))
-        .Columns(3).NumberFormat = "@"
-        .Columns(4).NumberFormat = "@"
-        .Value = OutArr
-    End With
-
-    Set Dict = Nothing
+    If Moved Or InStr(1, CellText(WS_Res.Range("F1")), "項目名", vbBinaryCompare) > 0 Then
+        WS_Res.Columns(6).Insert Shift:=xlToRight, CopyOrigin:=xlFormatFromRightOrBelow
+        WS_Res.Columns(6).Validation.Delete         ' 隣の列のプルダウンが付いた場合に消す
+        WS_Res.Columns(6).ColumnWidth = 16
+    End If
 
 End Sub
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-' 一次判定（C列）で行に色を付ける（A列～TABLE_LAST_COL列）
-'   更新不要 → グレーアウト（背景グレー・文字グレー）
-'   更新必要 → 背景黄色
-'   確認必要 → 背景 #F4B084（オレンジ）
-'   それ以外（空欄）→ 色なし
-'   ※C列の文字が「更新不要」「更新必要」で始まるかで判定する
+' 「e-Info項目ID」シートから、項目名 → 項目ID の辞書を作る（戻り値：登録した項目名の数）
+'   列は見出しで探す（1～10行目で、「…項目名」と「…項目ID」の両方がある行を見出しとする）
+'     候補が複数あるときは「転記先項目名」→「項目名」→ いちばん左 の順
+'     見出しで探せないときは、INFO_NAME_COL・INFO_ID_COL に列名を入れる
+'   同じ項目名に違う項目IDがある場合は、vbLf でつないで全部持つ（照合で「確認必要」にする）
+'   シートが無い・空・見出しが無い場合もエラーにせず、理由を Note に入れて 0 を返す
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Sub 一次判定色付け(ByVal WS_Res As Worksheet, ByVal HitCount As Long)
+Private Function 旧項目ID辞書(ByVal Dict As Object, ByRef Note As String) As Long
 
-    Dim JudgeData As Variant
+    Dim WS As Worksheet
+    Dim SH As Worksheet
+    Dim Data As Variant
+    Dim LastRow As Long
+    Dim LastCol As Long
     Dim R As Long
-    Dim RowNo As Long
-    Dim Judge As String
+    Dim C As Long
+    Dim T As String
+    Dim NameCol As Long
+    Dim IdCol As Long
+    Dim NameRank As Long
+    Dim Rank As Long
+    Dim FirstRow As Long
+    Dim Key As String
+    Dim IdText As String
 
-    If HitCount = 1 Then
-        ReDim JudgeData(1 To 1, 1 To 1)
-        JudgeData(1, 1) = WS_Res.Range("C" & RESULT_FIRST_ROW).Value
-    Else
-        JudgeData = WS_Res.Range("C" & RESULT_FIRST_ROW & ":C" & (RESULT_FIRST_ROW + HitCount - 1)).Value
+    For Each SH In ThisWorkbook.Worksheets
+        If SH.Name = SHEET_INFO Then
+            Set WS = SH
+            Exit For
+        End If
+    Next SH
+
+    If WS Is Nothing Then
+        Note = "シートがありません"
+        Exit Function
     End If
+
+    LastRow = 最終行(WS)
+    LastCol = 最終列(WS)
+    ' ＋1 は、1セルだけでも配列で受け取るため
+    Data = WS.Range(WS.Cells(1, 1), WS.Cells(LastRow + 1, LastCol + 1)).Value
+
+    If INFO_NAME_COL <> "" And INFO_ID_COL <> "" Then
+        NameCol = WS.Range(INFO_NAME_COL & "1").Column
+        IdCol = WS.Range(INFO_ID_COL & "1").Column
+        FirstRow = 1
+        If NameCol > LastCol Or IdCol > LastCol Then
+            Note = "まだ値がありません"
+            Exit Function
+        End If
+    Else
+        For R = 1 To LastRow
+            If R > 10 Then Exit For
+            NameCol = 0
+            IdCol = 0
+            NameRank = 99
+            For C = 1 To LastCol
+                If Not IsError(Data(R, C)) Then
+                    T = UCase$(比較用項目名(CStr(Data(R, C))))
+                    If Right$(T, 4) = "項目ID" Then
+                        If IdCol = 0 Then IdCol = C
+                    ElseIf Right$(T, 3) = "項目名" Or Right$(T, 4) = "項目名称" Then
+                        Rank = 3
+                        If T = "項目名" Then Rank = 2
+                        If T = "転記先項目名" Then Rank = 1
+                        If Rank < NameRank Then
+                            NameRank = Rank
+                            NameCol = C
+                        End If
+                    End If
+                End If
+            Next C
+            If NameCol > 0 And IdCol > 0 Then
+                FirstRow = R + 1
+                Exit For
+            End If
+        Next R
+        If FirstRow = 0 Then
+            Note = "「項目名」「項目ID」の見出しが見つかりません"
+            Exit Function
+        End If
+    End If
+
+    For R = FirstRow To LastRow
+        Key = ""
+        IdText = ""
+        If Not IsError(Data(R, NameCol)) Then Key = 比較用項目名(CStr(Data(R, NameCol)))
+        If Not IsError(Data(R, IdCol)) Then IdText = Trim$(CStr(Data(R, IdCol)))
+        If Key <> "" And IdText <> "" Then
+            If Not Dict.Exists(Key) Then
+                Dict.Add Key, IdText
+            ElseIf InStr(1, vbLf & Dict(Key) & vbLf, vbLf & IdText & vbLf, vbBinaryCompare) = 0 Then
+                Dict(Key) = Dict(Key) & vbLf & IdText
+            End If
+        End If
+    Next R
+
+    旧項目ID辞書 = Dict.Count
+    If Dict.Count = 0 Then
+        Note = "まだ値がありません"
+    Else
+        Note = Dict.Count & "項目（項目名 " & Split(WS.Cells(1, NameCol).Address(True, False), "$")(0) & _
+               "列・項目ID " & Split(WS.Cells(1, IdCol).Address(True, False), "$")(0) & "列）"
+    End If
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 新Excel調査票との照合（項目IDで紐づけ、項目名と座標を比べる）
+'   1. B列（転記先項目名）から「e-Info項目ID」シートの項目IDを引き、A列に書く
+'   2. A列の項目IDを、新Excel調査票の B列（項目ID）から探す
+'     ・項目IDが取れない                 → D「確認必要：…」　E 空欄（81ボタンの対象にしない）
+'     ・新Excel調査票に項目IDが無い      → D「削除対象：…」　E「削除」
+'     ・ある。項目名・座標とも同じ       → D「更新不要：…」　E 空欄　F 新項目ID（G・H は空欄）
+'     ・ある。項目名か座標が違う         → D「更新必要：…」　E「変更」　F 新項目ID　G 新項目名　H「D」＋行
+'   ※項目名・項目IDは 比較用項目名 で揃えてから完全一致で比べる（スペース・全角半角の違いは無視）
+'   ※座標は行番号だけで比べる（C列の最初のセル番地の末尾の数字と、新Excel調査票の行）
+'   ※新Excel調査票に同じ項目IDが複数ある場合は、項目名・座標がいちばん多く一致する行を使う
+'   Cnt(1)～Cnt(7)：判定ごとの件数（JudgeText の番号と同じ）
+'   NewOnlyCount ：新Excel調査票にあって、A列に無い項目IDの数
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub 新調査票照合(ByVal WS_Res As Worksheet, ByVal WS_New As Worksheet, _
+                         ByVal InfoDict As Object, ByVal HitCount As Long, _
+                         ByRef Cnt() As Long, ByRef NewOnlyCount As Long)
+
+    Dim Dict As Object
+    Dim UsedDict As Object
+    Dim NewData As Variant
+    Dim ResData As Variant
+    Dim IdArr() As Variant
+    Dim OutArr() As Variant
+    Dim LastRow As Long
+    Dim R As Long
+    Dim Key As String
+    Dim NameKey As String
+    Dim RowV As Variant
+    Dim CoordRowNo As Long
+    Dim NewRow As Long
+    Dim Score As Long
+    Dim BestScore As Long
+    Dim SameName As Boolean
+    Dim SameCoord As Boolean
+    Dim J As Long
+
+    '--------------------------------------------------------------
+    ' 新Excel調査票 B列：項目ID → 「行,行,…」の辞書を作る
+    '--------------------------------------------------------------
+    Set Dict = CreateObject("Scripting.Dictionary")
+    Dict.CompareMode = 0
+    Set UsedDict = CreateObject("Scripting.Dictionary")
+    UsedDict.CompareMode = 0
+
+    LastRow = 最終行(WS_New)
+    NewData = WS_New.Range("A1:B" & LastRow).Value
+
+    For R = 1 To LastRow
+        If Not IsError(NewData(R, 2)) Then
+            Key = 比較用項目名(CStr(NewData(R, 2)))
+            If Key <> "" Then
+                If Dict.Exists(Key) Then
+                    Dict(Key) = Dict(Key) & "," & R
+                Else
+                    Dict.Add Key, CStr(R)
+                End If
+            End If
+        End If
+    Next R
+
+    '--------------------------------------------------------------
+    ' 1行ずつ照合
+    '--------------------------------------------------------------
+    ResData = WS_Res.Range("B" & RESULT_FIRST_ROW & ":C" & (RESULT_FIRST_ROW + HitCount - 1)).Value
+    ReDim IdArr(1 To HitCount, 1 To 1)      ' A列 項目ID
+    ReDim OutArr(1 To HitCount, 1 To 5)     ' 1：D 一次判定　2：E 処理分類　3：F 新項目ID　4：G 新項目名　5：H 新座標
 
     For R = 1 To HitCount
 
-        RowNo = RESULT_FIRST_ROW + R - 1
-        Judge = ""
-        If Not IsError(JudgeData(R, 1)) Then Judge = CStr(JudgeData(R, 1))
+        IdArr(R, 1) = ""
+        OutArr(R, 2) = ""
+        OutArr(R, 3) = ""
+        OutArr(R, 4) = ""
+        OutArr(R, 5) = ""
 
-        With WS_Res.Range("A" & RowNo & ":" & TABLE_LAST_COL & RowNo)
-            If Left$(Judge, 4) = "更新不要" Then
-                .Interior.Color = COLOR_NO_CHANGE_BACK
-                .Font.Color = COLOR_NO_CHANGE_FONT
-            ElseIf Left$(Judge, 4) = "更新必要" Then
-                .Interior.Color = COLOR_CHANGE_BACK
-            ElseIf Left$(Judge, 4) = "確認必要" Then
-                .Interior.Color = COLOR_NOT_FOUND_BACK
+        ' 項目名 → 項目ID
+        J = 6
+        NameKey = ""
+        If Not IsError(ResData(R, 1)) Then NameKey = 比較用項目名(CStr(ResData(R, 1)))
+        If NameKey <> "" Then
+            If InfoDict.Exists(NameKey) Then
+                If InStr(1, InfoDict(NameKey), vbLf, vbBinaryCompare) > 0 Then
+                    J = 7       ' 同じ項目名に違う項目IDが複数（どれか決められない）
+                Else
+                    IdArr(R, 1) = InfoDict(NameKey)
+                    J = 5       ' 新Excel調査票に無ければ「削除」
+                End If
             End If
-        End With
+        End If
+
+        If J = 5 Then
+            Key = 比較用項目名(CStr(IdArr(R, 1)))
+            If Dict.Exists(Key) Then
+
+                UsedDict(Key) = True
+                CoordRowNo = 0
+                If Not IsError(ResData(R, 2)) Then CoordRowNo = 座標行番号(CStr(ResData(R, 2)))
+
+                ' いちばん多く一致する行を選ぶ（通常は1行だけ）
+                BestScore = -1
+                For Each RowV In Split(Dict(Key), ",")
+                    Score = 0
+                    If 比較用項目名(CStr(NewData(CLng(RowV), 1))) = NameKey Then Score = Score + 1
+                    If CLng(RowV) = CoordRowNo Then Score = Score + 1
+                    If Score > BestScore Then
+                        BestScore = Score
+                        NewRow = CLng(RowV)
+                    End If
+                Next RowV
+
+                SameName = (比較用項目名(CStr(NewData(NewRow, 1))) = NameKey)
+                SameCoord = (NewRow = CoordRowNo)
+
+                If SameName And SameCoord Then
+                    J = 1
+                ElseIf SameName Then
+                    J = 2
+                ElseIf SameCoord Then
+                    J = 3
+                Else
+                    J = 4
+                End If
+
+                OutArr(R, 3) = Trim$(CStr(NewData(NewRow, 2)))
+                If J <> 1 Then
+                    OutArr(R, 2) = KIND_CHANGE
+                    OutArr(R, 4) = Trim$(CStr(NewData(NewRow, 1)))
+                    OutArr(R, 5) = NEW_COORD_COL & NewRow
+                End If
+            Else
+                OutArr(R, 2) = KIND_DELETE
+            End If
+        End If
+
+        OutArr(R, 1) = JudgeText(J)
+        Cnt(J) = Cnt(J) + 1
 
     Next R
+
+    NewOnlyCount = Dict.Count - UsedDict.Count
+
+    '--------------------------------------------------------------
+    ' A列・D～H列に書く（IDや座標が数値・数式に変わらないよう文字列として）
+    '--------------------------------------------------------------
+    With WS_Res.Range("A" & RESULT_FIRST_ROW & ":A" & (RESULT_FIRST_ROW + HitCount - 1))
+        .NumberFormat = "@"
+        .Value = IdArr
+    End With
+    WS_Res.Range("F" & RESULT_FIRST_ROW & ":H" & (RESULT_FIRST_ROW + HitCount - 1)).NumberFormat = "@"
+    WS_Res.Range("D" & RESULT_FIRST_ROW & ":H" & (RESULT_FIRST_ROW + HitCount - 1)).Value = OutArr
+
+    Set Dict = Nothing
+    Set UsedDict = Nothing
+
+End Sub
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 一次判定の文言（番号 → 文字）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function JudgeText(ByVal No As Long) As String
+
+    Select Case No
+        Case 1: JudgeText = MSG_NO_CHANGE
+        Case 2: JudgeText = MSG_COORD_CHANGE
+        Case 3: JudgeText = MSG_NAME_CHANGE
+        Case 4: JudgeText = MSG_BOTH_CHANGE
+        Case 5: JudgeText = MSG_DELETE
+        Case 6: JudgeText = MSG_NO_ID
+        Case 7: JudgeText = MSG_MULTI_ID
+    End Select
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 一次判定（D列）で行に色を付ける（A列～TABLE_LAST_COL列）
+'   更新不要 → グレーアウト（背景グレー・文字グレー）
+'   更新必要 → 背景黄色。違っている項目は、新旧とも赤太字（項目名 B・G列／座標 C・H列）
+'   削除対象・確認必要 → 背景 #F4B084（オレンジ）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Sub 一次判定色付け(ByVal WS_Res As Worksheet, ByVal HitCount As Long)
+
+    Dim RowNo As Long
+    Dim Judge As String
+
+    For RowNo = RESULT_FIRST_ROW To RESULT_FIRST_ROW + HitCount - 1
+
+        Judge = CellText(WS_Res.Range("D" & RowNo))
+
+        With WS_Res.Range("A" & RowNo & ":" & TABLE_LAST_COL & RowNo)
+            Select Case Left$(Judge, 4)
+                Case "更新不要"
+                    .Interior.Color = COLOR_NO_CHANGE_BACK
+                    .Font.Color = COLOR_NO_CHANGE_FONT
+                Case "更新必要"
+                    .Interior.Color = COLOR_CHANGE_BACK
+                Case "削除対象", "確認必要"
+                    .Interior.Color = COLOR_NOT_FOUND_BACK
+            End Select
+        End With
+
+        If Judge = MSG_NAME_CHANGE Or Judge = MSG_BOTH_CHANGE Then
+            赤太字 WS_Res.Range("B" & RowNo & ",G" & RowNo)
+        End If
+        If Judge = MSG_COORD_CHANGE Or Judge = MSG_BOTH_CHANGE Then
+            赤太字 WS_Res.Range("C" & RowNo & ",H" & RowNo)
+        End If
+
+    Next RowNo
+
+End Sub
+
+Private Sub 赤太字(ByVal Rng As Range)
+
+    Rng.Font.Color = vbRed
+    Rng.Font.Bold = True
 
 End Sub
 
