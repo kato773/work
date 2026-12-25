@@ -9,6 +9,9 @@
 '==================================================================
 '
 '【今回の変更】
+'  ・新Excel調査票ファイルは、1シート目（表示されているシートのいちばん左）を読む
+'      （シート名は問わない。シートを自動で探す処理と NEW_SRC_SHEET は廃止）
+'【前回の変更】
 '  ・新Excel調査票との比較を、項目名から項目IDに変更
 '      DBの転記先項目名 →「e-Info項目ID」シートで項目IDを引く → 新Excel調査票の項目IDと紐づけ、
 '      項目名と座標を比べる（違う値は赤太字。項目IDが新Excel調査票に無ければ「削除」）
@@ -117,7 +120,6 @@ Private Const INFO_NAME_COL As String = ""                 ' ↑の項目名の�
 Private Const INFO_ID_COL As String = ""                   ' ↑の項目IDの列（例 "A"）
 Private Const NEW_FOLDER As String = "新Excel調査票"       ' 調査票ファイルを置くフォルダ（このブックと同じ場所）
 Private Const NEW_CONTROL_SHEET As String = "コントロール" ' 調査票ファイルの、項目名／項目IDを切り替えるシート
-Private Const NEW_SRC_SHEET As String = ""                 ' 調査票ファイルの読み取るシート名（空欄なら自動で探す）
 
 ' 10_比較結果確認 D列の一次判定
 Private Const MSG_NO_CHANGE As String = "更新不要：項目名、座標変更無し"
@@ -1387,8 +1389,6 @@ Private Function 新調査票取込(ByVal TemplateName As String, ByVal HalfName
     Dim WS_Dst As Worksheet
     Dim WS_Act As Object
     Dim SH As Worksheet
-    Dim SheetList As String
-    Dim SheetCount As Long
     Dim LastRow As Long
     Dim R As Long
     Dim Formulas As Variant
@@ -1471,27 +1471,22 @@ Private Function 新調査票取込(ByVal TemplateName As String, ByVal HalfName
     Set WB = Workbooks.Open(FileName:=Folder & FileName, UpdateLinks:=0, ReadOnly:=True, AddToMru:=False)
 
     '--------------------------------------------------------------
-    ' A列に「コントロール」シートを見る IF 式があるシートを探す
-    '   NEW_SRC_SHEET にシート名を入れた場合は、そのシートだけを見る
+    ' 1シート目を読む（表示されているシートのいちばん左。シート名は問わない）
     '--------------------------------------------------------------
     For Each SH In WB.Worksheets
-        If NEW_SRC_SHEET = "" Or SH.Name = NEW_SRC_SHEET Then
-            If 切替式あり(SH) Then
-                SheetCount = SheetCount + 1
-                SheetList = SheetList & "・" & SH.Name & vbCrLf
-                Set WS_Src = SH
-            End If
+        If SH.Visible = xlSheetVisible Then
+            Set WS_Src = SH
+            Exit For
         End If
     Next SH
 
-    If SheetCount = 0 Then
-        Msg = "「" & FileName & "」に、A列が =IF(コントロール!B2=TRUE,""項目名"",項目ID) の形の" & _
-              "シートが見つかりません。"
+    If WS_Src Is Nothing Then
+        Msg = "「" & FileName & "」に、表示されているシートがありません。"
         GoTo IMPORT_END
     End If
-    If SheetCount > 1 Then
-        Msg = "「" & FileName & "」に、対象になるシートが複数あります。" & vbCrLf & _
-              "M80 の先頭の NEW_SRC_SHEET に、使うシート名を入れてください。" & vbCrLf & vbCrLf & SheetList
+    If Not 切替式あり(WS_Src) Then
+        Msg = "「" & FileName & "」の1シート目「" & WS_Src.Name & "」の A列に、" & vbCrLf & _
+              "=IF(コントロール!B2=TRUE,""項目名"",項目ID) の形の式が見つかりません。"
         GoTo IMPORT_END
     End If
 
