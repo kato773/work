@@ -9,13 +9,15 @@
 '==================================================================
 '
 '【今回の変更】
+'  ・完了メッセージの照合結果を、変更不要・更新必要・削除対象の件数だけにした
+'      （新Excel調査票・e-Info項目ID・取得件数・確認必要・新Excel調査票だけの件数は出さない）
+'  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
+'【前回の変更】
 '  ・10シート A列に項目IDが出ない場合の対応
 '      「e-Info項目ID」シートの列を、見出しではなく中身で決める
 '        項目名の列＝DBの転記先項目名がいちばん多く入っている列
 '        項目IDの列＝その行にある、新Excel調査票の項目IDといちばん多く一致する列
-'      引けないときは、完了メッセージに理由と実例を出す
 '  ・同じ項目名に項目IDが複数ある場合、新Excel調査票にあるIDが1つだけならそれを使う
-'【前回の変更】
 '  ・新Excel調査票ファイルは、1シート目（表示されているシートのいちばん左）を読む
 '      （シート名は問わない。シートを自動で探す処理と NEW_SRC_SHEET は廃止）
 '  ・新Excel調査票との比較を、項目名から項目IDに変更
@@ -27,7 +29,6 @@
 '      F 新項目ID／G 新転記先項目名／H 新転記先座標（81ボタンの SQL は J列）
 '      ※10シートのシートモジュールと M81 も、新しい列に合わせた版に貼り替えるまで
 '        E～H列の手入力と 81ボタンは使わない
-'  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
 '  手順1　標準モジュールを追加してコードを貼り付ける
@@ -181,12 +182,8 @@ Public Sub 新旧比較()
     Dim LastRow As Long
     Dim HitCount As Long
     Dim Cnt(1 To 7) As Long         ' 一次判定ごとの件数（JudgeText の番号）
-    Dim CntText As String
-    Dim J As Long
-    Dim NewOnlyCount As Long        ' 新Excel調査票だけにある項目IDの数
     Dim InfoDict As Object          ' 項目名 → 旧項目ID（e-Info項目ID シート）
-    Dim InfoNote As String          ' e-Info項目ID シートの読み込み結果（メッセージ用）
-    Dim InfoCount As Long
+    Dim InfoNote As String          ' e-Info項目ID シートの読み込み結果（調査用。メッセージには出さない）
     Dim ErrNo As Long
     Dim ErrDesc As String
     Dim StartTime As Single
@@ -505,9 +502,9 @@ Public Sub 新旧比較()
         ' e-Info項目ID シートの読み込み（無い・空でも続ける）
         Set InfoDict = CreateObject("Scripting.Dictionary")
         InfoDict.CompareMode = 0
-        InfoCount = 旧項目ID辞書(WS_Res, ThisWorkbook.Worksheets(SHEET_NEW), HitCount, InfoDict, InfoNote)
+        旧項目ID辞書 WS_Res, ThisWorkbook.Worksheets(SHEET_NEW), HitCount, InfoDict, InfoNote
 
-        新調査票照合 WS_Res, ThisWorkbook.Worksheets(SHEET_NEW), InfoDict, HitCount, Cnt, NewOnlyCount
+        新調査票照合 WS_Res, ThisWorkbook.Worksheets(SHEET_NEW), InfoDict, HitCount, Cnt
     End If
 
     ' 罫線：貼り付けた範囲＋下に EXTRA_BORDER_ROWS 行（手で追加する行の分）
@@ -554,19 +551,15 @@ Public Sub 新旧比較()
                "テンプレート名：" & InTemplate, _
                vbExclamation, "完了"
     Else
-        For J = 1 To 7
-            If J <= 6 Or Cnt(J) > 0 Then CntText = CntText & "・" & JudgeText(J) & "：" & Cnt(J) & "件" & vbCrLf
-        Next J
         MsgBox "新旧比較データの取得が完了しました。" & vbCrLf & vbCrLf & _
                "接続先：" & EnvName & "環境DB" & vbCrLf & _
                "年度：" & InYear & "　上期下期：" & InHalf & "（" & YearMonth & "）" & vbCrLf & _
                "プロジェクトID：" & ProjectLabel & vbCrLf & _
                "テンプレート名：" & InTemplate & vbCrLf & vbCrLf & _
-               "新Excel調査票：" & NewFileName & "（" & NewItemCount & "項目）" & vbCrLf & _
-               SHEET_INFO & "：" & InfoNote & vbCrLf & _
-               "取得件数：" & HitCount & "件" & vbCrLf & vbCrLf & _
                "新Excel調査票との照合結果" & vbCrLf & _
-               CntText & IIf(InfoCount > 0, "（新Excel調査票だけにある項目ID：" & NewOnlyCount & "件）", ""), _
+               "・変更不要：" & Cnt(1) & "件" & vbCrLf & _
+               "・更新必要：" & (Cnt(2) + Cnt(3) + Cnt(4)) & "件" & vbCrLf & _
+               "・削除対象：" & Cnt(5) & "件", _
                vbInformation, "完了"
     End If
 
@@ -860,14 +853,12 @@ End Function
 '   ※座標は行番号だけで比べる（C列の最初のセル番地の末尾の数字と、新Excel調査票の行）
 '   ※新Excel調査票に同じ項目IDが複数ある場合は、項目名・座標がいちばん多く一致する行を使う
 '   Cnt(1)～Cnt(7)：判定ごとの件数（JudgeText の番号と同じ）
-'   NewOnlyCount ：新Excel調査票にあって、A列に無い項目IDの数
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 Private Sub 新調査票照合(ByVal WS_Res As Worksheet, ByVal WS_New As Worksheet, _
                          ByVal InfoDict As Object, ByVal HitCount As Long, _
-                         ByRef Cnt() As Long, ByRef NewOnlyCount As Long)
+                         ByRef Cnt() As Long)
 
     Dim Dict As Object
-    Dim UsedDict As Object
     Dim NewData As Variant
     Dim ResData As Variant
     Dim IdArr() As Variant
@@ -892,8 +883,6 @@ Private Sub 新調査票照合(ByVal WS_Res As Worksheet, ByVal WS_New As Worksh
     '--------------------------------------------------------------
     Set Dict = CreateObject("Scripting.Dictionary")
     Dict.CompareMode = 0
-    Set UsedDict = CreateObject("Scripting.Dictionary")
-    UsedDict.CompareMode = 0
 
     LastRow = 最終行(WS_New)
     NewData = WS_New.Range("A1:B" & LastRow).Value
@@ -957,7 +946,6 @@ Private Sub 新調査票照合(ByVal WS_Res As Worksheet, ByVal WS_New As Worksh
             Key = 比較用項目名(CStr(IdArr(R, 1)))
             If Dict.Exists(Key) Then
 
-                UsedDict(Key) = True
                 CoordRowNo = 0
                 If Not IsError(ResData(R, 2)) Then CoordRowNo = 座標行番号(CStr(ResData(R, 2)))
 
@@ -1002,8 +990,6 @@ Private Sub 新調査票照合(ByVal WS_Res As Worksheet, ByVal WS_New As Worksh
 
     Next R
 
-    NewOnlyCount = Dict.Count - UsedDict.Count
-
     '--------------------------------------------------------------
     ' A列・D～H列に書く（IDや座標が数値・数式に変わらないよう文字列として）
     '--------------------------------------------------------------
@@ -1015,7 +1001,6 @@ Private Sub 新調査票照合(ByVal WS_Res As Worksheet, ByVal WS_New As Worksh
     WS_Res.Range("D" & RESULT_FIRST_ROW & ":H" & (RESULT_FIRST_ROW + HitCount - 1)).Value = OutArr
 
     Set Dict = Nothing
-    Set UsedDict = Nothing
 
 End Sub
 
