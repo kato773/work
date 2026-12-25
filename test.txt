@@ -9,9 +9,11 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・D2 テンプレート名が「エネルギー」のときだけ、転記先項目を取る SELECT 文で
-'    output_file_no が「1」「2」の行を除く（空（NULL）の行は除かない）
-'      and coalesce(trim(cast(pf.output_file_no as varchar)), '') not in ('1', '2')
+'  ・DBに接続する前に、新Excel調査票ファイルを自動で取り込む
+'      場所：このブックと同じ場所の「新Excel調査票」フォルダ（Excelファイルを1つだけ置く）
+'      A列の式 =IF(コントロール!B2=TRUE,"項目名",項目ID) から両方を求め、
+'      「新Excel調査票」シートの A列に項目名、B列に項目ID を書く（シートが無ければ作る）
+'  ・比較のしかたは今までどおり項目名（項目IDでの比較は次の段階）
 '  ・M80_新旧比較 の中身を全部消して、「ここから」～「ここまで」を貼り直す
 '
 '【設定手順】
@@ -38,7 +40,7 @@
 '        SHEET_TEMPLATE = "93_TemplateID"
 '        SHEET_LOCATION = "92_LocationID"
 '        SHEET_OUTPUT_ID = "94_outputItemID"  （転記先項目IDの最大値。A1 見出し・A2 値）
-'        SHEET_NEW      = "新Excel調査票"     （新レイアウト。A列の項目名と照合）
+'        SHEET_NEW      = "新Excel調査票"     （A 項目名・B 項目ID。無ければ自動で作る）
 '    ・MENU シートの AR3（接続先 1 開発／2 検証／3 本番）を使う
 '
 '  手順4　動作確認
@@ -53,6 +55,8 @@
 '       B2 上期下期　：「上期」または「下期」
 '       C2 プロジェクトID（任意。空欄なら 91_ProjectM で年度・上期下期が一致するプロジェクトすべて）
 '       D2 テンプレート名
+'  2-2. 新Excel調査票フォルダのファイルを読み取り専用で開き、A列の式から項目名と項目IDを求めて
+'       「新Excel調査票」シートの A列・B列に書く（行の位置は元のファイルと同じ。失敗したら終了）
 '  3. 91_ProjectM を更新（全件。list_key・half 列を追加して並べ替え）
 '     93_TemplateID を更新（全件。D2 のプルダウンで他のプロジェクトも選べるように）
 '     92_LocationID を更新（全件。project と basemaster を base_id で結合）
@@ -98,7 +102,10 @@ Private Const SHEET_TEMPLATE As String = "93_TemplateID"
 Private Const SHEET_LOCATION As String = "92_LocationID"
 Private Const SHEET_OUTPUT_ID As String = "94_outputItemID"   ' 転記先項目IDの最大値（A1 見出し・A2 値）
 Private Const OUTPUT_ID_ZERO As String = "OU0000000000"       ' OU00 で始まる ID が1件も無いときに書く値
-Private Const SHEET_NEW As String = "新Excel調査票"        ' 新レイアウト（手動貼り付け）
+Private Const SHEET_NEW As String = "新Excel調査票"        ' 新レイアウト（A 項目名・B 項目ID。ファイルから自動で取り込む）
+Private Const NEW_FOLDER As String = "新Excel調査票"       ' 調査票ファイルを置くフォルダ（このブックと同じ場所）
+Private Const NEW_CONTROL_SHEET As String = "コントロール" ' 調査票ファイルの、項目名／項目IDを切り替えるシート
+Private Const NEW_SRC_SHEET As String = ""                 ' 調査票ファイルの読み取るシート名（空欄なら自動で探す）
 
 ' 10_比較結果確認 C列の判定
 Private Const MSG_NO_CHANGE As String = "更新不要：項目名、座標変更無し"
@@ -155,6 +162,8 @@ Public Sub 新旧比較()
     Dim ErrDesc As String
     Dim StartTime As Single
     Dim ProcTime As Long
+    Dim NewFileName As String       ' 取り込んだ新Excel調査票のファイル名
+    Dim NewItemCount As Long        ' 取り込んだ項目数
 
     On Error GoTo ERR_HANDLER
 
@@ -163,7 +172,7 @@ Public Sub 新旧比較()
     '==============================================================
     ' 使うシートがあるか確認（無いと「インデックスが有効範囲にありません」になるため）
     '==============================================================
-    ErrMsg = シート不足一覧(Array("MENU", SHEET_SETTING, SHEET_RESULT, SHEET_PROJECT, SHEET_LOCATION, SHEET_TEMPLATE, SHEET_OUTPUT_ID, SHEET_NEW))
+    ErrMsg = シート不足一覧(Array("MENU", SHEET_SETTING, SHEET_RESULT, SHEET_PROJECT, SHEET_LOCATION, SHEET_TEMPLATE, SHEET_OUTPUT_ID))
     If ErrMsg <> "" Then
         MsgBox "次のシートが見つかりません。" & vbCrLf & _
                "シート名（前後の空白・全角半角も含む）を確認してください。" & vbCrLf & vbCrLf & _
@@ -240,6 +249,11 @@ Public Sub 新旧比較()
                vbExclamation, "入力エラー"
         GoTo FINALLY
     End If
+
+    '==============================================================
+    ' 新Excel調査票の取り込み（DBに接続する前。失敗したらここで終了）
+    '==============================================================
+    If Not 新調査票取込(NewFileName, NewItemCount) Then GoTo FINALLY
 
     Application.ScreenUpdating = False
     Application.StatusBar = "DBからデータを取得しています…（" & EnvName & "）"
@@ -498,6 +512,7 @@ Public Sub 新旧比較()
                "年度：" & InYear & "　上期下期：" & InHalf & "（" & YearMonth & "）" & vbCrLf & _
                "プロジェクトID：" & ProjectLabel & vbCrLf & _
                "テンプレート名：" & InTemplate & vbCrLf & vbCrLf & _
+               "新Excel調査票：" & NewFileName & "（" & NewItemCount & "項目）" & vbCrLf & _
                "取得件数：" & HitCount & "件" & vbCrLf & vbCrLf & _
                "新Excel調査票との照合結果" & vbCrLf & _
                "・" & MSG_NO_CHANGE & "：" & NoChangeCount & "件" & vbCrLf & _
@@ -1110,6 +1125,292 @@ Private Function 本番接続確認(ByVal EnvName As String) As Boolean
         "操作内容を十分に確認したうえで実行してください。", _
         vbYesNo + vbExclamation + vbDefaultButton2, _
         "本番環境への接続") = vbYes)
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 新Excel調査票の取り込み
+'   ツールと同じ場所の「新Excel調査票」フォルダにあるファイルを読み取り専用で開き、
+'   A列の式 =IF(コントロール!B2=TRUE,"項目名",項目ID) から項目名と項目IDの両方を求めて、
+'   このブックの「新Excel調査票」シートの A列（項目名）・B列（項目ID）に書く
+'   ・行の位置は元のファイルと同じ（転記先座標の行番号に使うため、詰めない）
+'   ・式でないセル（見出しなど）は、文字をそのまま A列に書き、B列は空欄
+'   ・元のファイルは保存せずに閉じる（コントロール!B2 も変えない）
+'   戻り値：成功なら True。失敗なら理由を表示して False（シートは書き換えない）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 新調査票取込(ByRef FileName As String, ByRef ItemCount As Long) As Boolean
+
+    Dim Folder As String
+    Dim F As String
+    Dim FileList As String
+    Dim FileCount As Long
+    Dim WB As Workbook
+    Dim OpenWB As Workbook
+    Dim WS_Src As Worksheet
+    Dim WS_Dst As Worksheet
+    Dim WS_Act As Object
+    Dim SH As Worksheet
+    Dim SheetList As String
+    Dim SheetCount As Long
+    Dim LastRow As Long
+    Dim R As Long
+    Dim Formulas As Variant
+    Dim OutArr() As Variant
+    Dim NameText As String
+    Dim IDText As String
+    Dim NgList As String
+    Dim NgCount As Long
+    Dim Msg As String
+    Dim OldEvents As Boolean
+    Dim ErrNo As Long
+    Dim ErrDesc As String
+
+    OldEvents = Application.EnableEvents
+    On Error GoTo IMPORT_ERR
+
+    '--------------------------------------------------------------
+    ' ファイルを探す（1つだけ置いてあること）
+    '--------------------------------------------------------------
+    If ThisWorkbook.Path = "" Or LCase$(Left$(ThisWorkbook.Path, 4)) = "http" Then
+        Msg = "このブックをPCのフォルダに保存してから実行してください。" & vbCrLf & _
+              "（未保存、または OneDrive・SharePoint 上のため、フォルダを開けません）"
+        GoTo IMPORT_END
+    End If
+
+    Folder = ThisWorkbook.Path & "\" & NEW_FOLDER & "\"
+    If Dir(ThisWorkbook.Path & "\" & NEW_FOLDER, vbDirectory) = "" Then
+        Msg = "次のフォルダが見つかりません。" & vbCrLf & Folder
+        GoTo IMPORT_END
+    End If
+
+    F = Dir(Folder & "*.xls*")
+    Do While F <> ""
+        If Left$(F, 2) <> "~$" Then         ' 開いている間にできる一時ファイルは除く
+            FileCount = FileCount + 1
+            FileName = F
+            FileList = FileList & "・" & F & vbCrLf
+        End If
+        F = Dir()
+    Loop
+
+    If FileCount = 0 Then
+        Msg = "次のフォルダにExcelファイルがありません。" & vbCrLf & Folder
+        GoTo IMPORT_END
+    End If
+    If FileCount > 1 Then
+        Msg = "次のフォルダにExcelファイルが複数あります。使うファイルを1つだけ置いてください。" & vbCrLf & _
+              Folder & vbCrLf & vbCrLf & FileList
+        GoTo IMPORT_END
+    End If
+
+    For Each OpenWB In Application.Workbooks
+        If StrComp(OpenWB.Name, FileName, vbTextCompare) = 0 Then
+            Msg = "「" & FileName & "」が開かれています。閉じてから実行してください。"
+            GoTo IMPORT_END
+        End If
+    Next OpenWB
+
+    '--------------------------------------------------------------
+    ' 読み取り専用で開く（リンクは更新しない。開いたときのマクロも動かさない）
+    '--------------------------------------------------------------
+    Application.ScreenUpdating = False
+    Application.StatusBar = "新Excel調査票を読み込んでいます…（" & FileName & "）"
+    Set WS_Act = ThisWorkbook.ActiveSheet
+    Application.EnableEvents = False
+
+    Set WB = Workbooks.Open(FileName:=Folder & FileName, UpdateLinks:=0, ReadOnly:=True, AddToMru:=False)
+
+    '--------------------------------------------------------------
+    ' A列に「コントロール」シートを見る IF 式があるシートを探す
+    '   NEW_SRC_SHEET にシート名を入れた場合は、そのシートだけを見る
+    '--------------------------------------------------------------
+    For Each SH In WB.Worksheets
+        If NEW_SRC_SHEET = "" Or SH.Name = NEW_SRC_SHEET Then
+            If 切替式あり(SH) Then
+                SheetCount = SheetCount + 1
+                SheetList = SheetList & "・" & SH.Name & vbCrLf
+                Set WS_Src = SH
+            End If
+        End If
+    Next SH
+
+    If SheetCount = 0 Then
+        Msg = "「" & FileName & "」に、A列が =IF(コントロール!B2=TRUE,""項目名"",項目ID) の形の" & _
+              "シートが見つかりません。"
+        GoTo IMPORT_END
+    End If
+    If SheetCount > 1 Then
+        Msg = "「" & FileName & "」に、対象になるシートが複数あります。" & vbCrLf & _
+              "M80 の先頭の NEW_SRC_SHEET に、使うシート名を入れてください。" & vbCrLf & vbCrLf & SheetList
+        GoTo IMPORT_END
+    End If
+
+    '--------------------------------------------------------------
+    ' A列の式から項目名・項目IDを求める
+    '--------------------------------------------------------------
+    With WS_Src.UsedRange
+        LastRow = .Row + .Rows.Count - 1
+    End With
+    Formulas = WS_Src.Range("A1:A" & (LastRow + 1)).Formula     ' ＋1 は、1行だけでも配列で受け取るため
+
+    ReDim OutArr(1 To LastRow, 1 To 2)
+
+    For R = 1 To LastRow
+
+        OutArr(R, 1) = ""
+        OutArr(R, 2) = ""
+
+        If 切替式か(CStr(Formulas(R, 1))) Then
+
+            NameText = 切替式の値(WS_Src, CStr(Formulas(R, 1)), True)
+            IDText = 切替式の値(WS_Src, CStr(Formulas(R, 1)), False)
+
+            OutArr(R, 1) = NameText
+            OutArr(R, 2) = IDText
+
+            If NameText <> "" And IDText <> "" Then
+                ItemCount = ItemCount + 1
+            ElseIf NameText <> "" Or IDText <> "" Or Len(CStr(Formulas(R, 1))) > 240 Then
+                ' 片方しか取れない行（式が約255文字を超えると計算できず、両方空になる）
+                NgCount = NgCount + 1
+                If NgCount <= 20 Then
+                    NgList = NgList & "・" & R & "行目　項目名：" & NameText & "　項目ID：" & IDText & vbCrLf
+                End If
+            End If
+
+        ElseIf Not IsError(WS_Src.Cells(R, 1).Value) Then
+
+            OutArr(R, 1) = CStr(WS_Src.Cells(R, 1).Value)
+
+        End If
+
+    Next R
+
+    WB.Close SaveChanges:=False
+    Set WB = Nothing
+
+    If ItemCount = 0 Then
+        Msg = "「" & FileName & "」の A列から、項目名と項目IDを取得できませんでした。"
+        GoTo IMPORT_END
+    End If
+
+    '--------------------------------------------------------------
+    ' このブックの「新Excel調査票」シートに書く（無ければ作る）
+    '--------------------------------------------------------------
+    For Each SH In ThisWorkbook.Worksheets
+        If SH.Name = SHEET_NEW Then
+            Set WS_Dst = SH
+            Exit For
+        End If
+    Next SH
+
+    If WS_Dst Is Nothing Then
+        Set WS_Dst = ThisWorkbook.Worksheets.Add(After:=ThisWorkbook.Worksheets(SHEET_RESULT))
+        WS_Dst.Name = SHEET_NEW
+    End If
+
+    If WS_Dst.FilterMode Then WS_Dst.ShowAllData
+
+    With WS_Dst.Columns("A:B")
+        .UnMerge                    ' 以前の手動貼り付けの結合セルが残っていると B列に書けないため
+        .ClearContents
+        .NumberFormat = "@"         ' 文字列（IDの0埋めを崩さない）
+    End With
+    WS_Dst.Range("A1").Resize(LastRow, 2).Value = OutArr
+
+    新調査票取込 = True
+
+    If NgCount > 0 Then
+        If NgCount > 20 Then NgList = NgList & "　ほか " & (NgCount - 20) & "件" & vbCrLf
+        MsgBox "「" & FileName & "」の A列に、項目名か項目IDを取れない行があります。" & vbCrLf & _
+               "取れた分だけを書いて、処理を続けます。" & vbCrLf & vbCrLf & NgList, _
+               vbExclamation, "新Excel調査票の取り込み"
+    End If
+
+IMPORT_END:
+
+    On Error Resume Next
+    If Not WB Is Nothing Then WB.Close SaveChanges:=False
+    Set WB = Nothing
+    If Not WS_Act Is Nothing Then
+        ThisWorkbook.Activate
+        WS_Act.Activate
+    End If
+    Application.EnableEvents = OldEvents
+    Application.StatusBar = False
+    Application.ScreenUpdating = True
+
+    If Msg <> "" Then
+        MsgBox Msg & vbCrLf & vbCrLf & "処理を中止しました（DBには接続していません）。", _
+               vbExclamation, "新Excel調査票の取り込み"
+    End If
+    Exit Function
+
+IMPORT_ERR:
+
+    ErrNo = Err.Number
+    ErrDesc = Err.Description
+    新調査票取込 = False
+    Msg = "新Excel調査票の取り込みでエラーが発生しました。" & vbCrLf & ErrNo & vbCrLf & ErrDesc
+    Resume IMPORT_END
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' シートの A列に、項目名と項目IDを切り替える式が1つでもあるか
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 切替式あり(ByVal WS As Worksheet) As Boolean
+
+    Dim LastRow As Long
+    Dim R As Long
+    Dim Formulas As Variant
+
+    With WS.UsedRange
+        LastRow = .Row + .Rows.Count - 1
+    End With
+    Formulas = WS.Range("A1:A" & (LastRow + 1)).Formula
+
+    For R = 1 To LastRow
+        If 切替式か(CStr(Formulas(R, 1))) Then
+            切替式あり = True
+            Exit Function
+        End If
+    Next R
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' =IF(コントロール!B2=TRUE,…,…) の形の式か（$B$2 や 'コントロール'! でもよい）
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 切替式か(ByVal FormulaText As String) As Boolean
+
+    Dim P As Long
+
+    If UCase$(Left$(FormulaText, 4)) <> "=IF(" Then Exit Function
+
+    P = InStr(5, FormulaText, ",")
+    If P = 0 Then Exit Function
+
+    切替式か = (InStr(1, Mid$(FormulaText, 5, P - 5), NEW_CONTROL_SHEET) > 0)
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 切り替え式の条件を TRUE／FALSE に置き換えて計算した値を返す（セルは書き換えない）
+'   ShowName：True なら項目名側、False なら項目ID側
+'   計算できない場合は空文字
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 切替式の値(ByVal WS As Worksheet, ByVal FormulaText As String, _
+                            ByVal ShowName As Boolean) As String
+
+    Dim V As Variant
+    Dim P As Long
+
+    P = InStr(5, FormulaText, ",")
+    V = WS.Evaluate("=IF(" & IIf(ShowName, "TRUE", "FALSE") & Mid$(FormulaText, P))
+
+    If IsError(V) Or IsArray(V) Then Exit Function
+    切替式の値 = Trim$(CStr(V))
 
 End Function
 
