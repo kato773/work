@@ -9,8 +9,12 @@
 '==================================================================
 '
 '【今回の変更】
-'  ・DBに接続する前に、新Excel調査票ファイルを自動で取り込む
-'      場所：このブックと同じ場所の「新Excel調査票」フォルダ（Excelファイルを1つだけ置く）
+'  ・新Excel調査票フォルダに複数のファイルがあっても、ファイル名に
+'      80_新旧比較の D2 テンプレート名 と B2 上期下期 の両方を含むファイルを選んで取り込む
+'      （全角半角・空白の違いは無視。当てはまるファイルが0個、または2個以上なら
+'        ファイル名を表示して、DBに接続せずに終了）
+'  ・前回からの続き：DBに接続する前に、新Excel調査票ファイルを自動で取り込む
+'      場所：このブックと同じ場所の「新Excel調査票」フォルダ
 '      A列の式 =IF(コントロール!B2=TRUE,"項目名",項目ID) から両方を求め、
 '      「新Excel調査票」シートの A列に項目名、B列に項目ID を書く（シートが無ければ作る）
 '  ・比較のしかたは今までどおり項目名（項目IDでの比較は次の段階）
@@ -55,7 +59,8 @@
 '       B2 上期下期　：「上期」または「下期」
 '       C2 プロジェクトID（任意。空欄なら 91_ProjectM で年度・上期下期が一致するプロジェクトすべて）
 '       D2 テンプレート名
-'  2-2. 新Excel調査票フォルダのファイルを読み取り専用で開き、A列の式から項目名と項目IDを求めて
+'  2-2. 新Excel調査票フォルダから、ファイル名に D2 テンプレート名と B2 上期下期を含むファイルを
+'       1つ選んで読み取り専用で開き、A列の式から項目名と項目IDを求めて
 '       「新Excel調査票」シートの A列・B列に書く（行の位置は元のファイルと同じ。失敗したら終了）
 '  3. 91_ProjectM を更新（全件。list_key・half 列を追加して並べ替え）
 '     93_TemplateID を更新（全件。D2 のプルダウンで他のプロジェクトも選べるように）
@@ -253,7 +258,7 @@ Public Sub 新旧比較()
     '==============================================================
     ' 新Excel調査票の取り込み（DBに接続する前。失敗したらここで終了）
     '==============================================================
-    If Not 新調査票取込(NewFileName, NewItemCount) Then GoTo FINALLY
+    If Not 新調査票取込(InTemplate, InHalf, NewFileName, NewItemCount) Then GoTo FINALLY
 
     Application.ScreenUpdating = False
     Application.StatusBar = "DBからデータを取得しています…（" & EnvName & "）"
@@ -1130,7 +1135,8 @@ End Function
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 ' 新Excel調査票の取り込み
-'   ツールと同じ場所の「新Excel調査票」フォルダにあるファイルを読み取り専用で開き、
+'   ツールと同じ場所の「新Excel調査票」フォルダから、ファイル名に TemplateName と HalfName の
+'   両方を含むファイルを1つ選んで読み取り専用で開き、
 '   A列の式 =IF(コントロール!B2=TRUE,"項目名",項目ID) から項目名と項目IDの両方を求めて、
 '   このブックの「新Excel調査票」シートの A列（項目名）・B列（項目ID）に書く
 '   ・行の位置は元のファイルと同じ（転記先座標の行番号に使うため、詰めない）
@@ -1138,12 +1144,16 @@ End Function
 '   ・元のファイルは保存せずに閉じる（コントロール!B2 も変えない）
 '   戻り値：成功なら True。失敗なら理由を表示して False（シートは書き換えない）
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function 新調査票取込(ByRef FileName As String, ByRef ItemCount As Long) As Boolean
+Private Function 新調査票取込(ByVal TemplateName As String, ByVal HalfName As String, _
+                               ByRef FileName As String, ByRef ItemCount As Long) As Boolean
 
     Dim Folder As String
     Dim F As String
     Dim FileList As String
     Dim FileCount As Long
+    Dim AllList As String           ' フォルダにある全ファイル（見つからないときの表示用）
+    Dim CheckName As String
+    Dim CondText As String
     Dim WB As Workbook
     Dim OpenWB As Workbook
     Dim WS_Src As Worksheet
@@ -1169,7 +1179,8 @@ Private Function 新調査票取込(ByRef FileName As String, ByRef ItemCount As
     On Error GoTo IMPORT_ERR
 
     '--------------------------------------------------------------
-    ' ファイルを探す（1つだけ置いてあること）
+    ' ファイルを探す（ファイル名にテンプレート名と上期／下期の両方を含むもの）
+    '   全角半角・空白の違いは、そろえてから比べる
     '--------------------------------------------------------------
     If ThisWorkbook.Path = "" Or LCase$(Left$(ThisWorkbook.Path, 4)) = "http" Then
         Msg = "このブックをPCのフォルダに保存してから実行してください。" & vbCrLf & _
@@ -1186,20 +1197,32 @@ Private Function 新調査票取込(ByRef FileName As String, ByRef ItemCount As
     F = Dir(Folder & "*.xls*")
     Do While F <> ""
         If Left$(F, 2) <> "~$" Then         ' 開いている間にできる一時ファイルは除く
-            FileCount = FileCount + 1
-            FileName = F
-            FileList = FileList & "・" & F & vbCrLf
+            AllList = AllList & "・" & F & vbCrLf
+            CheckName = 比較用項目名(F)
+            If InStr(1, CheckName, 比較用項目名(TemplateName), vbTextCompare) > 0 And _
+               InStr(1, CheckName, 比較用項目名(HalfName), vbTextCompare) > 0 Then
+                FileCount = FileCount + 1
+                FileName = F
+                FileList = FileList & "・" & F & vbCrLf
+            End If
         End If
         F = Dir()
     Loop
 
-    If FileCount = 0 Then
+    CondText = "テンプレート名：" & TemplateName & vbCrLf & "上期下期：" & HalfName & vbCrLf & vbCrLf
+
+    If AllList = "" Then
         Msg = "次のフォルダにExcelファイルがありません。" & vbCrLf & Folder
         GoTo IMPORT_END
     End If
+    If FileCount = 0 Then
+        Msg = "ファイル名にテンプレート名と上期下期の両方を含むファイルが見つかりません。" & vbCrLf & vbCrLf & _
+              CondText & Folder & vbCrLf & AllList
+        GoTo IMPORT_END
+    End If
     If FileCount > 1 Then
-        Msg = "次のフォルダにExcelファイルが複数あります。使うファイルを1つだけ置いてください。" & vbCrLf & _
-              Folder & vbCrLf & vbCrLf & FileList
+        Msg = "条件に合うファイルが複数あります。使うファイルだけを残してください。" & vbCrLf & vbCrLf & _
+              CondText & Folder & vbCrLf & FileList
         GoTo IMPORT_END
     End If
 
