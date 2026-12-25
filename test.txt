@@ -9,9 +9,15 @@
 '==================================================================
 '
 '【今回の変更】
+'  ・10シート A列に項目IDが出ない場合の対応
+'      「e-Info項目ID」シートの列を、見出しではなく中身で決める
+'        項目名の列＝DBの転記先項目名がいちばん多く入っている列
+'        項目IDの列＝その行にある、新Excel調査票の項目IDといちばん多く一致する列
+'      引けないときは、完了メッセージに理由と実例を出す
+'  ・同じ項目名に項目IDが複数ある場合、新Excel調査票にあるIDが1つだけならそれを使う
+'【前回の変更】
 '  ・新Excel調査票ファイルは、1シート目（表示されているシートのいちばん左）を読む
 '      （シート名は問わない。シートを自動で探す処理と NEW_SRC_SHEET は廃止）
-'【前回の変更】
 '  ・新Excel調査票との比較を、項目名から項目IDに変更
 '      DBの転記先項目名 →「e-Info項目ID」シートで項目IDを引く → 新Excel調査票の項目IDと紐づけ、
 '      項目名と座標を比べる（違う値は赤太字。項目IDが新Excel調査票に無ければ「削除」）
@@ -48,7 +54,7 @@
 '        SHEET_LOCATION = "92_LocationID"
 '        SHEET_OUTPUT_ID = "94_outputItemID"  （転記先項目IDの最大値。A1 見出し・A2 値）
 '        SHEET_INFO     = "e-Info項目ID"     （転記先項目名 → 旧項目ID。無くても動く）
-'                         列は見出し「…項目名」「…項目ID」で探す。違うときは INFO_NAME_COL・INFO_ID_COL に列名を入れる
+'                         列は中身で自動判定する。違う列になるときは INFO_NAME_COL・INFO_ID_COL に列名を入れる
 '        SHEET_NEW      = "新Excel調査票"     （A 項目名・B 項目ID。無ければ自動で作る）
 '    ・MENU シートの AR3（接続先 1 開発／2 検証／3 本番）を使う
 '
@@ -116,7 +122,7 @@ Private Const SHEET_OUTPUT_ID As String = "94_outputItemID"   ' 転記先項目I
 Private Const OUTPUT_ID_ZERO As String = "OU0000000000"       ' OU00 で始まる ID が1件も無いときに書く値
 Private Const SHEET_NEW As String = "新Excel調査票"        ' 新レイアウト（A 項目名・B 項目ID。ファイルから自動で取り込む）
 Private Const SHEET_INFO As String = "e-Info項目ID"         ' 転記先項目名 → 旧項目ID（無い・空でもエラーにしない）
-Private Const INFO_NAME_COL As String = ""                 ' ↑の項目名の列（例 "B"。2つとも空欄なら見出しで探す）
+Private Const INFO_NAME_COL As String = ""                 ' ↑の項目名の列（例 "B"。空欄なら中身で自動判定）
 Private Const INFO_ID_COL As String = ""                   ' ↑の項目IDの列（例 "A"）
 Private Const NEW_FOLDER As String = "新Excel調査票"       ' 調査票ファイルを置くフォルダ（このブックと同じ場所）
 Private Const NEW_CONTROL_SHEET As String = "コントロール" ' 調査票ファイルの、項目名／項目IDを切り替えるシート
@@ -277,11 +283,6 @@ Public Sub 新旧比較()
     ' 新Excel調査票の取り込み（DBに接続する前。失敗したらここで終了）
     '==============================================================
     If Not 新調査票取込(InTemplate, InHalf, NewFileName, NewItemCount) Then GoTo FINALLY
-
-    ' e-Info項目ID シートの読み込み（無い・空でも続ける）
-    Set InfoDict = CreateObject("Scripting.Dictionary")
-    InfoDict.CompareMode = 0
-    InfoCount = 旧項目ID辞書(InfoDict, InfoNote)
 
     Application.ScreenUpdating = False
     Application.StatusBar = "DBからデータを取得しています…（" & EnvName & "）"
@@ -501,6 +502,11 @@ Public Sub 新旧比較()
 
     ' 項目IDを付けて新Excel調査票と照合し、A列・D～H列に書く
     If HitCount > 0 Then
+        ' e-Info項目ID シートの読み込み（無い・空でも続ける）
+        Set InfoDict = CreateObject("Scripting.Dictionary")
+        InfoDict.CompareMode = 0
+        InfoCount = 旧項目ID辞書(WS_Res, ThisWorkbook.Worksheets(SHEET_NEW), HitCount, InfoDict, InfoNote)
+
         新調査票照合 WS_Res, ThisWorkbook.Worksheets(SHEET_NEW), InfoDict, HitCount, Cnt, NewOnlyCount
     End If
 
@@ -631,32 +637,43 @@ End Sub
 
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 ' 「e-Info項目ID」シートから、項目名 → 項目ID の辞書を作る（戻り値：登録した項目名の数）
-'   列は見出しで探す（1～10行目で、「…項目名」と「…項目ID」の両方がある行を見出しとする）
-'     候補が複数あるときは「転記先項目名」→「項目名」→ いちばん左 の順
-'     見出しで探せないときは、INFO_NAME_COL・INFO_ID_COL に列名を入れる
-'   同じ項目名に違う項目IDがある場合は、vbLf でつないで全部持つ（照合で「確認必要」にする）
-'   シートが無い・空・見出しが無い場合もエラーにせず、理由を Note に入れて 0 を返す
+'   列は見出しではなく中身で決める（INFO_NAME_COL・INFO_ID_COL に列名を入れた場合は、その列）
+'     項目名の列：10_比較結果確認 B列と同じ項目名がいちばん多く入っている列
+'     項目IDの列：↑で一致した行に値がある列のうち、
+'                 1～10行目に「ID」を含む文字がある列を優先し、
+'                 新Excel調査票の項目IDと同じ値がいちばん多い列
+'                 （「ID」を含む文字がどの列にも無ければ、同じ値がある列だけを候補にする）
+'   同じ項目名に違う項目IDがある場合は、vbLf でつないで全部持つ
+'   シートが無い・空・一致なしの場合もエラーにせず、理由を Note に入れて 0 を返す
 '++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-Private Function 旧項目ID辞書(ByVal Dict As Object, ByRef Note As String) As Long
+Private Function 旧項目ID辞書(ByVal WS_Res As Worksheet, ByVal WS_New As Worksheet, _
+                              ByVal HitCount As Long, ByVal Dict As Object, _
+                              ByRef Note As String) As Long
 
     Dim WS As Worksheet
     Dim SH As Worksheet
     Dim Data As Variant
+    Dim ListData As Variant
+    Dim Keys() As String
+    Dim NameSet As Object           ' 10_比較結果確認 B列の項目名（揃えたもの → 元の文字）
+    Dim IdSet As Object             ' 新Excel調査票 B列の項目ID
     Dim LastRow As Long
     Dim LastCol As Long
     Dim R As Long
     Dim C As Long
-    Dim T As String
     Dim NameCol As Long
     Dim IdCol As Long
-    Dim NameRank As Long
-    Dim Rank As Long
-    Dim FirstRow As Long
-    Dim Key As String
+    Dim HitNum As Long
+    Dim BestNum As Long
+    Dim Filled As Long
+    Dim HasIdWord As Boolean
+    Dim BestHasIdWord As Boolean
+    Dim BestFilled As Long
+    Dim Better As Boolean
     Dim IdText As String
 
     For Each SH In ThisWorkbook.Worksheets
-        If SH.Name = SHEET_INFO Then
+        If StrComp(比較用項目名(SH.Name), 比較用項目名(SHEET_INFO), vbTextCompare) = 0 Then
             Set WS = SH
             Exit For
         End If
@@ -667,73 +684,167 @@ Private Function 旧項目ID辞書(ByVal Dict As Object, ByRef Note As String) A
         Exit Function
     End If
 
+    '--------------------------------------------------------------
+    ' 比べる相手（DBの項目名・新Excel調査票の項目ID）
+    '--------------------------------------------------------------
+    Set NameSet = CreateObject("Scripting.Dictionary")
+    NameSet.CompareMode = 0
+    ListData = WS_Res.Range("B" & RESULT_FIRST_ROW & ":C" & (RESULT_FIRST_ROW + HitCount - 1)).Value
+    For R = 1 To HitCount
+        IdText = 値の文字(ListData(R, 1))
+        If 比較用項目名(IdText) <> "" Then NameSet(比較用項目名(IdText)) = IdText
+    Next R
+
+    Set IdSet = CreateObject("Scripting.Dictionary")
+    IdSet.CompareMode = 0
+    ListData = WS_New.Range("A1:B" & 最終行(WS_New)).Value
+    For R = 1 To UBound(ListData, 1)
+        IdText = 比較用項目名(値の文字(ListData(R, 2)))
+        If IdText <> "" Then IdSet(IdText) = True
+    Next R
+
+    '--------------------------------------------------------------
+    ' シート全体を読み、比べるために文字を揃える
+    '--------------------------------------------------------------
     LastRow = 最終行(WS)
     LastCol = 最終列(WS)
-    ' ＋1 は、1セルだけでも配列で受け取るため
-    Data = WS.Range(WS.Cells(1, 1), WS.Cells(LastRow + 1, LastCol + 1)).Value
+    Data = WS.Range(WS.Cells(1, 1), WS.Cells(LastRow + 1, LastCol + 1)).Value    ' ＋1 は配列で受け取るため
+    ReDim Keys(1 To LastRow, 1 To LastCol)
+    For R = 1 To LastRow
+        For C = 1 To LastCol
+            Keys(R, C) = 比較用項目名(値の文字(Data(R, C)))
+        Next C
+    Next R
 
-    If INFO_NAME_COL <> "" And INFO_ID_COL <> "" Then
-        NameCol = WS.Range(INFO_NAME_COL & "1").Column
-        IdCol = WS.Range(INFO_ID_COL & "1").Column
-        FirstRow = 1
-        If NameCol > LastCol Or IdCol > LastCol Then
-            Note = "まだ値がありません"
-            Exit Function
-        End If
-    Else
-        For R = 1 To LastRow
-            If R > 10 Then Exit For
-            NameCol = 0
-            IdCol = 0
-            NameRank = 99
-            For C = 1 To LastCol
-                If Not IsError(Data(R, C)) Then
-                    T = UCase$(比較用項目名(CStr(Data(R, C))))
-                    If Right$(T, 4) = "項目ID" Then
-                        If IdCol = 0 Then IdCol = C
-                    ElseIf Right$(T, 3) = "項目名" Or Right$(T, 4) = "項目名称" Then
-                        Rank = 3
-                        If T = "項目名" Then Rank = 2
-                        If T = "転記先項目名" Then Rank = 1
-                        If Rank < NameRank Then
-                            NameRank = Rank
-                            NameCol = C
-                        End If
-                    End If
+    '--------------------------------------------------------------
+    ' 項目名の列
+    '--------------------------------------------------------------
+    BestNum = 0
+    For C = 1 To LastCol
+        If INFO_NAME_COL = "" Or 列記号(C) = UCase$(INFO_NAME_COL) Then
+            HitNum = 0
+            For R = 1 To LastRow
+                If Keys(R, C) <> "" Then
+                    If NameSet.Exists(Keys(R, C)) Then HitNum = HitNum + 1
                 End If
-            Next C
-            If NameCol > 0 And IdCol > 0 Then
-                FirstRow = R + 1
-                Exit For
+            Next R
+            If HitNum > BestNum Then
+                BestNum = HitNum
+                NameCol = C
             End If
-        Next R
-        If FirstRow = 0 Then
-            Note = "「項目名」「項目ID」の見出しが見つかりません"
-            Exit Function
         End If
+    Next C
+
+    If NameCol = 0 Then
+        Note = "10_比較結果確認 B列と完全に一致する項目名がありません" & 部分一致の例(NameSet, Data, Keys)
+        Exit Function
     End If
 
-    For R = FirstRow To LastRow
-        Key = ""
-        IdText = ""
-        If Not IsError(Data(R, NameCol)) Then Key = 比較用項目名(CStr(Data(R, NameCol)))
-        If Not IsError(Data(R, IdCol)) Then IdText = Trim$(CStr(Data(R, IdCol)))
-        If Key <> "" And IdText <> "" Then
-            If Not Dict.Exists(Key) Then
-                Dict.Add Key, IdText
-            ElseIf InStr(1, vbLf & Dict(Key) & vbLf, vbLf & IdText & vbLf, vbBinaryCompare) = 0 Then
-                Dict(Key) = Dict(Key) & vbLf & IdText
+    '--------------------------------------------------------------
+    ' 項目IDの列（項目名が一致した行だけを見る）
+    '--------------------------------------------------------------
+    BestNum = 0
+    For C = 1 To LastCol
+        If C <> NameCol And (INFO_ID_COL = "" Or 列記号(C) = UCase$(INFO_ID_COL)) Then
+
+            HasIdWord = (INFO_ID_COL <> "")
+            For R = 1 To LastRow
+                If R > 10 Then Exit For
+                If InStr(1, Keys(R, C), "ID", vbTextCompare) > 0 Then HasIdWord = True
+            Next R
+
+            HitNum = 0
+            Filled = 0
+            For R = 1 To LastRow
+                If Keys(R, NameCol) <> "" And Keys(R, C) <> "" Then
+                    If NameSet.Exists(Keys(R, NameCol)) Then
+                        Filled = Filled + 1
+                        If IdSet.Exists(Keys(R, C)) Then HitNum = HitNum + 1
+                    End If
+                End If
+            Next R
+
+            If Filled > 0 And (HasIdWord Or HitNum > 0) Then
+                If IdCol = 0 Then
+                    Better = True
+                ElseIf HasIdWord <> BestHasIdWord Then
+                    Better = HasIdWord
+                ElseIf HitNum <> BestNum Then
+                    Better = (HitNum > BestNum)
+                Else
+                    Better = (Filled > BestFilled)
+                End If
+                If Better Then
+                    IdCol = C
+                    BestHasIdWord = HasIdWord
+                    BestNum = HitNum
+                    BestFilled = Filled
+                End If
+            End If
+        End If
+    Next C
+
+    If IdCol = 0 Then
+        Note = "項目名は" & 列記号(NameCol) & "列にありますが、同じ行に項目IDが見つかりません"
+        Exit Function
+    End If
+
+    '--------------------------------------------------------------
+    ' 辞書を作る
+    '--------------------------------------------------------------
+    For R = 1 To LastRow
+        IdText = 値の文字(Data(R, IdCol))
+        If Keys(R, NameCol) <> "" And IdText <> "" Then
+            If Not Dict.Exists(Keys(R, NameCol)) Then
+                Dict.Add Keys(R, NameCol), IdText
+            ElseIf InStr(1, vbLf & Dict(Keys(R, NameCol)) & vbLf, vbLf & IdText & vbLf, vbBinaryCompare) = 0 Then
+                Dict(Keys(R, NameCol)) = Dict(Keys(R, NameCol)) & vbLf & IdText
             End If
         End If
     Next R
 
     旧項目ID辞書 = Dict.Count
-    If Dict.Count = 0 Then
-        Note = "まだ値がありません"
-    Else
-        Note = Dict.Count & "項目（項目名 " & Split(WS.Cells(1, NameCol).Address(True, False), "$")(0) & _
-               "列・項目ID " & Split(WS.Cells(1, IdCol).Address(True, False), "$")(0) & "列）"
-    End If
+    Note = "項目名 " & 列記号(NameCol) & "列・項目ID " & 列記号(IdCol) & "列"
+
+End Function
+
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+' 完全に一致する項目名が無いとき、一部だけ一致するセルを1つ探して、違いが分かるように返す
+'++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Private Function 部分一致の例(ByVal NameSet As Object, ByVal Data As Variant, ByRef Keys() As String) As String
+
+    Dim KeyV As Variant
+    Dim R As Long
+    Dim C As Long
+    Dim Tried As Long
+
+    For Each KeyV In NameSet.Keys
+        Tried = Tried + 1
+        If Tried > 20 Then Exit For         ' 時間がかからないよう、先頭の20項目だけ
+        For R = 1 To UBound(Keys, 1)
+            For C = 1 To UBound(Keys, 2)
+                If InStr(1, Keys(R, C), CStr(KeyV), vbTextCompare) > 0 Then
+                    部分一致の例 = vbCrLf & "　DB：「" & Left$(NameSet(KeyV), 50) & "」" & vbCrLf & _
+                                   "　" & 列記号(C) & R & "：「" & Left$(値の文字(Data(R, C)), 50) & "」"
+                    Exit Function
+                End If
+            Next C
+        Next R
+    Next KeyV
+
+End Function
+
+' 列番号 → 列名（1 → A、28 → AB）
+Private Function 列記号(ByVal ColNo As Long) As String
+
+    列記号 = Split(ThisWorkbook.Worksheets(1).Cells(1, ColNo).Address(True, False), "$")(0)
+
+End Function
+
+' 値を文字列にする（エラー値は空、前後の空白は除く）
+Private Function 値の文字(ByVal V As Variant) As String
+
+    If Not IsError(V) Then 値の文字 = Trim$(CStr(V))
 
 End Function
 
@@ -772,6 +883,8 @@ Private Sub 新調査票照合(ByVal WS_Res As Worksheet, ByVal WS_New As Worksh
     Dim BestScore As Long
     Dim SameName As Boolean
     Dim SameCoord As Boolean
+    Dim FoundCount As Long
+    Dim FoundID As String
     Dim J As Long
 
     '--------------------------------------------------------------
@@ -820,7 +933,19 @@ Private Sub 新調査票照合(ByVal WS_Res As Worksheet, ByVal WS_New As Worksh
         If NameKey <> "" Then
             If InfoDict.Exists(NameKey) Then
                 If InStr(1, InfoDict(NameKey), vbLf, vbBinaryCompare) > 0 Then
-                    J = 7       ' 同じ項目名に違う項目IDが複数（どれか決められない）
+                    ' 同じ項目名に違う項目IDが複数：新Excel調査票にあるIDが1つだけなら、それを使う
+                    J = 7
+                    FoundCount = 0
+                    For Each RowV In Split(InfoDict(NameKey), vbLf)
+                        If Dict.Exists(比較用項目名(CStr(RowV))) Then
+                            FoundCount = FoundCount + 1
+                            FoundID = CStr(RowV)
+                        End If
+                    Next RowV
+                    If FoundCount = 1 Then
+                        IdArr(R, 1) = FoundID
+                        J = 5
+                    End If
                 Else
                     IdArr(R, 1) = InfoDict(NameKey)
                     J = 5       ' 新Excel調査票に無ければ「削除」
