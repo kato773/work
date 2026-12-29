@@ -1,7 +1,7 @@
-' 書き込み日時：2026/12/29 13:19:02
+' 書き込み日時：2026/12/29 13:21:10
 '
 '【今回の変更】
-'  ・「SQLを作成しました」のメッセージから（J列）を削除
+'  ・メッセージの1行目に接続先（〇〇環境DB）を表示
 '==================================================================
 ' 81_新Excel調査票差し替え
 '==================================================================
@@ -97,6 +97,7 @@ Public Sub 新Excel調査票差し替え実行()
     Dim Where As Object
     Dim DB_DSN As String
     Dim EnvName As String
+    Dim EnvHead As String
     Dim Conn As Object
     Dim InTrans As Boolean
     Dim Committed As Boolean
@@ -146,6 +147,7 @@ Public Sub 新Excel調査票差し替え実行()
         Case Else
             EnvName = ""
     End Select
+    If EnvName <> "" Then EnvHead = "接続先：" & EnvName & "環境DB" & vbCrLf & vbCrLf
 
     ' 比較条件
     InYear = Left$(Trim$(Replace(StrConv(CellText(WS_Set.Range("A2")), vbNarrow), "年度", "")), 4)
@@ -157,7 +159,7 @@ Public Sub 新Excel調査票差し替え実行()
     If InHalf <> "上期" And InHalf <> "下期" Then Msg = Msg & "・B2 上期下期" & vbCrLf
     If InTemplate = "" Then Msg = Msg & "・D2 テンプレート名" & vbCrLf
     If Msg <> "" Then
-        MsgBox "80_新旧比較の条件を入力してください。" & vbCrLf & Msg, vbExclamation
+        MsgBox EnvHead & "80_新旧比較の条件を入力してください。" & vbCrLf & Msg, vbExclamation
         Exit Sub
     End If
 
@@ -169,7 +171,7 @@ Public Sub 新Excel調査票差し替え実行()
     Next i
     If CellText(WS_Res.Range("A1")) <> "項目ID" Then Msg = Msg & "・10_比較結果確認の列" & vbCrLf
     If Msg <> "" Then
-        MsgBox "80_新旧比較ボタンを押し直してください。" & vbCrLf & Msg, vbExclamation
+        MsgBox EnvHead & "80_新旧比較ボタンを押し直してください。" & vbCrLf & Msg, vbExclamation
         Exit Sub
     End If
 
@@ -182,16 +184,16 @@ Public Sub 新Excel調査票差し替え実行()
     Msg = 入力チェック(Data, KindCount, DeleteList)
     Set ChangeOrder = 変更の実行順(Data, Msg)
     If Msg <> "" Then
-        MsgBox "10_比較結果確認を直してください。" & vbCrLf & 一覧短縮(Msg), vbExclamation
+        MsgBox EnvHead & "10_比較結果確認を直してください。" & vbCrLf & 一覧短縮(Msg), vbExclamation
         Exit Sub
     End If
     If KindCount.Count = 0 Then
-        MsgBox "処理分類に「追加」「変更」「削除」がありません。", vbExclamation
+        MsgBox EnvHead & "処理分類に「追加」「変更」「削除」がありません。", vbExclamation
         Exit Sub
     End If
 
     If KindCount(KIND_DELETE) > 0 Then
-        If MsgBox("次の項目を、タグ・プロンプト・マッピングも含めて削除します。よろしいですか？" & vbCrLf & _
+        If MsgBox(EnvHead & "次の項目を、タグ・プロンプト・マッピングも含めて削除します。よろしいですか？" & vbCrLf & _
                   一覧短縮(DeleteList), vbYesNo + vbExclamation + vbDefaultButton2) <> vbYes Then Exit Sub
     End If
 
@@ -235,18 +237,18 @@ Public Sub 新Excel調査票差し替え実行()
         MsgBox "SQLを作成しました。" & vbCrLf & "接続先環境が未選択のため、実行はしていません。", vbExclamation
         Exit Sub
     End If
-    If MsgBox("SQLを作成しました。" & vbCrLf & _
+    If MsgBox(EnvHead & "SQLを作成しました。" & vbCrLf & _
               "追加：" & CLng(KindCount(KIND_ADD)) & "件　変更：" & CLng(KindCount(KIND_CHANGE)) & _
               "件　削除：" & CLng(KindCount(KIND_DELETE)) & "件" & vbCrLf & vbCrLf & _
-              EnvName & "環境DBに実行しますか？", _
+              "実行しますか？", _
               vbYesNo + vbQuestion + vbDefaultButton2) <> vbYes Then Exit Sub
     If EnvName = "本番" Then
-        If MsgBox("本番データを変更します。よろしいですか？", _
+        If MsgBox(EnvHead & "本番データを変更します。よろしいですか？", _
                   vbYesNo + vbExclamation + vbDefaultButton2) <> vbYes Then Exit Sub
     End If
 
     If ThisWorkbook.Path = "" Or LCase$(Left$(ThisWorkbook.Path, 4)) = "http" Then
-        MsgBox "このブックをPCのフォルダに保存してください。", vbExclamation
+        MsgBox EnvHead & "このブックをPCのフォルダに保存してください。", vbExclamation
         Exit Sub
     End If
     BackupDir = ThisWorkbook.Path & "\" & BACKUP_FOLDER
@@ -347,11 +349,11 @@ FINALLY:
         Else
             Msg = "エラーのため、DBは変更していません。" & vbCrLf & Stage
         End If
-        MsgBox Msg & vbCrLf & ErrNo & " " & ErrDesc, vbCritical
+        MsgBox EnvHead & Msg & vbCrLf & ErrNo & " " & ErrDesc, vbCritical
     ElseIf Not Committed Or ZeroList <> "" Or InfoSkip <> "" Then
-        MsgBox Msg, vbExclamation
+        MsgBox EnvHead & Msg, vbExclamation
     Else
-        MsgBox Msg, vbInformation
+        MsgBox EnvHead & Msg, vbInformation
     End If
     Exit Sub
 
