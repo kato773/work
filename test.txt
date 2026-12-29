@@ -1,7 +1,8 @@
-' 書き込み日時：2026/12/29 13:03:49
+' 書き込み日時：2026/12/29 13:16:44
 '
 '【今回の変更】
-'  ・終了時のメッセージに接続先（〇〇環境）を表示
+'  ・メッセージの1行目に接続先（〇〇環境DB）を表示
+'  ・完了メッセージの最後に、10_比較結果確認シートの案内を表示
 '==================================================================
 ' 80_新旧比較
 '==================================================================
@@ -111,7 +112,7 @@ Public Sub 新旧比較()
     End Select
 
     If EnvName = "本番" Then
-        If MsgBox("本番環境DBに接続しますか？", vbYesNo + vbExclamation + vbDefaultButton2) <> vbYes Then Exit Sub
+        If MsgBox("接続先：" & EnvName & "環境DB" & vbCrLf & vbCrLf & "接続しますか？", vbYesNo + vbExclamation + vbDefaultButton2) <> vbYes Then Exit Sub
     End If
 
     ' 比較条件
@@ -129,7 +130,7 @@ Public Sub 新旧比較()
     If InTemplate = "" Then Msg = Msg & "・D2 テンプレート名" & vbCrLf
 
     If Msg <> "" Then
-        MsgBox "比較条件を入力してください。" & vbCrLf & Msg, vbExclamation
+        MsgBox "接続先：" & EnvName & "環境DB" & vbCrLf & vbCrLf & "比較条件を入力してください。" & vbCrLf & Msg, vbExclamation
         Exit Sub
     End If
 
@@ -186,7 +187,6 @@ Public Sub 新旧比較()
         Msg = "該当する転記先項目がありません。"
     Else
         Msg = "完了しました。" & vbCrLf & _
-              "接続先：" & EnvName & "環境" & vbCrLf & _
               "・変更不要：" & Cnt(1) & "件" & vbCrLf & _
               "・更新必要：" & (Cnt(2) + Cnt(3) + Cnt(4)) & "件" & vbCrLf & _
               "・削除対象：" & Cnt(5) & "件"
@@ -209,11 +209,12 @@ FINALLY:
     On Error GoTo 0
 
     If ErrNo <> 0 Then
-        MsgBox "接続先：" & EnvName & "環境" & vbCrLf & ErrNo & vbCrLf & ErrDesc, vbExclamation, "エラー"
+        MsgBox "接続先：" & EnvName & "環境DB" & vbCrLf & vbCrLf & ErrNo & vbCrLf & ErrDesc, vbExclamation, "エラー"
     ElseIf Left$(Msg, 2) = "完了" Then
-        MsgBox Msg, vbInformation
+        MsgBox "接続先：" & EnvName & "環境DB" & vbCrLf & vbCrLf & Msg & vbCrLf & vbCrLf & _
+               "10_比較結果確認シートを確認してください。", vbInformation
     Else
-        MsgBox Msg & vbCrLf & "接続先：" & EnvName & "環境", vbExclamation
+        MsgBox "接続先：" & EnvName & "環境DB" & vbCrLf & vbCrLf & Msg, vbExclamation
     End If
     Exit Sub
 
