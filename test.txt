@@ -1,8 +1,7 @@
-' 書き込み日時：2026/12/29 16:23:02
+' 書き込み日時：2026/12/29 16:49:35
 '
 '【今回の変更】
-'  ・追加：output_file_no を上期（4～9月）と下期（10～翌3月）で分ける
-'      電力 1／2、エネルギー 3／4、GHG 6／7
+'  ・変更：e-Info項目IDシートの項目名も、新転記先項目名に更新
 '==================================================================
 ' 81_新Excel調査票差し替え
 '==================================================================
@@ -122,7 +121,9 @@ Public Sub 新Excel調査票差し替え実行()
     Dim Stage As String
     Dim InfoAdd As Long
     Dim InfoDel As Long
+    Dim InfoUpd As Long
     Dim InfoSkip As String
+    Dim InfoNone As String
     Dim ErrNo As Long
     Dim ErrDesc As String
 
@@ -295,9 +296,7 @@ Public Sub 新Excel調査票差し替え実行()
     For Each KindV In Where.Keys
         抽出保存 Conn, CStr(KindV), "select m.* from " & KindV & " m where " & Where(KindV), BackupDir, Stamp
     Next KindV
-    If KindCount(KIND_ADD) + KindCount(KIND_DELETE) > 0 Then
-        シート保存 WS_Info, BackupDir & "\" & SHEET_INFO & "_BackupData_" & Stamp & ".xlsx"
-    End If
+    シート保存 WS_Info, BackupDir & "\" & SHEET_INFO & "_BackupData_" & Stamp & ".xlsx"
 
     ' 削除 → 変更 → 追加
     Set Cnt = CreateObject("Scripting.Dictionary")
@@ -336,16 +335,17 @@ Public Sub 新Excel調査票差し替え実行()
 
     ' e-Info項目ID シート（DB反映後）
     Stage = "e-Info項目IDシートの更新"
-    項目IDシート更新 WS_Info, Data, InTemplate, InfoAdd, InfoDel, InfoSkip
+    項目IDシート更新 WS_Info, Data, InTemplate, InfoAdd, InfoUpd, InfoDel, InfoSkip, InfoNone
 
     ' 94_MaxID は更新しない（同じSQLの再実行を止めるため）
     Msg = "完了しました。" & vbCrLf & _
           "追加：" & 件数表示(Cnt, KIND_ADD, Array(TBL_POSTING, TBL_TAG, TBL_PROMPT)) & vbCrLf & _
           "変更：" & 件数表示(Cnt, KIND_CHANGE, Array(TBL_POSTING, TBL_TAG)) & vbCrLf & _
           "削除：" & 件数表示(Cnt, KIND_DELETE, Array(TBL_POSTING, TBL_TAG, TBL_PROMPT, TBL_MAPPING)) & vbCrLf & _
-          "e-Info項目ID：追加" & InfoAdd & "、削除" & InfoDel
+          "e-Info項目ID：追加" & InfoAdd & "、変更" & InfoUpd & "、削除" & InfoDel
     If ZeroList <> "" Then Msg = Msg & vbCrLf & vbCrLf & "対象0件：" & vbCrLf & 一覧短縮(ZeroList)
     If InfoSkip <> "" Then Msg = Msg & vbCrLf & vbCrLf & "項目IDが空欄のためe-Info項目IDは未更新：" & InfoSkip
+    If InfoNone <> "" Then Msg = Msg & vbCrLf & vbCrLf & "e-Info項目IDに変更前の項目名なし：" & InfoNone
 
 FINALLY:
     On Error Resume Next
@@ -365,7 +365,7 @@ FINALLY:
             Msg = "エラーのため、DBは変更していません。" & vbCrLf & Stage
         End If
         MsgBox EnvHead & Msg & vbCrLf & ErrNo & " " & ErrDesc, vbCritical
-    ElseIf Not Committed Or ZeroList <> "" Or InfoSkip <> "" Then
+    ElseIf Not Committed Or ZeroList <> "" Or InfoSkip <> "" Or InfoNone <> "" Then
         MsgBox EnvHead & Msg, vbExclamation
     Else
         MsgBox EnvHead & Msg, vbInformation
@@ -759,11 +759,14 @@ Private Function 項目IDシート() As Worksheet
 
 End Function
 
-' e-Info項目ID シートの行を、テンプレート名と項目IDで削除・追加する
+' e-Info項目ID シートの行を、削除・変更・追加する（削除は項目ID、変更は転記先項目名で探す）
 Private Sub 項目IDシート更新(ByVal WS As Worksheet, ByVal Data As Variant, ByVal TemplateName As String, _
-                             ByRef AddCount As Long, ByRef DelCount As Long, ByRef SkipRows As String)
+                             ByRef AddCount As Long, ByRef UpdCount As Long, ByRef DelCount As Long, _
+                             ByRef SkipRows As String, ByRef NoneRows As String)
 
     Dim DelIds As Object
+    Dim NewNames As Object
+    Dim FoundNames As Object
     Dim HasIds As Object
     Dim AddRows As Collection
     Dim InfoData As Variant
@@ -771,8 +774,13 @@ Private Sub 項目IDシート更新(ByVal WS As Worksheet, ByVal Data As Variant
     Dim R As Long
     Dim V As Variant
     Dim Key As String
+    Dim NameKey As String
+    Dim RowTpl As String
+    Dim RowName As String
 
     Set DelIds = CreateObject("Scripting.Dictionary")
+    Set NewNames = CreateObject("Scripting.Dictionary")
+    Set FoundNames = CreateObject("Scripting.Dictionary")
     Set HasIds = CreateObject("Scripting.Dictionary")
     Set AddRows = New Collection
 
@@ -784,12 +792,16 @@ Private Sub 項目IDシート更新(ByVal WS As Worksheet, ByVal Data As Variant
             Case KIND_ADD
                 Key = 比較用項目名(ValText(Data(R, C_NEW_ID)))
                 If Key <> "" Then AddRows.Add R
+            Case KIND_CHANGE
+                Key = "-"
+                NameKey = 比較用項目名(ValText(Data(R, C_NAME)))
+                If Not NewNames.Exists(NameKey) Then NewNames.Add NameKey, ValText(Data(R, C_NEW_NAME))
             Case Else
                 Key = "-"
         End Select
         If Key = "" Then SkipRows = SkipRows & IIf(SkipRows = "", "", ", ") & (RESULT_FIRST_ROW + R - 1) & "行目"
     Next R
-    If DelIds.Count = 0 And AddRows.Count = 0 Then Exit Sub
+    If DelIds.Count = 0 And NewNames.Count = 0 And AddRows.Count = 0 Then Exit Sub
 
     Application.ScreenUpdating = False
     If WS.FilterMode Then WS.ShowAllData
@@ -797,15 +809,32 @@ Private Sub 項目IDシート更新(ByVal WS As Worksheet, ByVal Data As Variant
     LastRow = 最終行(WS)
     InfoData = WS.Range(WS.Cells(1, 1), WS.Cells(LastRow, INFO_ID)).Value
     For R = LastRow To 1 Step -1
-        If 比較用項目名(ValText(InfoData(R, INFO_TEMPLATE))) = 比較用項目名(TemplateName) Then
-            Key = 比較用項目名(ValText(InfoData(R, INFO_ID)))
-            If Key <> "" Then
-                If DelIds.Exists(Key) Then
-                    WS.Rows(R).Delete
-                    DelCount = DelCount + 1
-                Else
-                    HasIds(Key & vbLf & 比較用項目名(ValText(InfoData(R, INFO_NAME)))) = True
-                End If
+        RowTpl = 比較用項目名(ValText(InfoData(R, INFO_TEMPLATE)))
+        RowName = ValText(InfoData(R, INFO_NAME))
+        Key = 比較用項目名(ValText(InfoData(R, INFO_ID)))
+
+        If RowTpl = 比較用項目名(TemplateName) And Key <> "" And DelIds.Exists(Key) Then
+            WS.Rows(R).Delete
+            DelCount = DelCount + 1
+        ElseIf RowTpl = 比較用項目名(TemplateName) Or _
+               (TemplateName = TEMPLATE_POWER And RowTpl = 比較用項目名(TEMPLATE_ENERGY)) Then
+            ' 変更（電力のときはエネルギーの行も）
+            NameKey = 比較用項目名(RowName)
+            If NewNames.Exists(NameKey) Then
+                RowName = NewNames(NameKey)
+                WS.Cells(R, INFO_NAME).NumberFormat = "@"
+                WS.Cells(R, INFO_NAME).Value = RowName
+                FoundNames(NameKey) = True
+                UpdCount = UpdCount + 1
+            End If
+            If RowTpl = 比較用項目名(TemplateName) Then HasIds(Key & vbLf & 比較用項目名(RowName)) = True
+        End If
+    Next R
+
+    For R = 1 To UBound(Data, 1)
+        If ValText(Data(R, C_KIND)) = KIND_CHANGE Then
+            If Not FoundNames.Exists(比較用項目名(ValText(Data(R, C_NAME)))) Then
+                NoneRows = NoneRows & IIf(NoneRows = "", "", ", ") & (RESULT_FIRST_ROW + R - 1) & "行目"
             End If
         End If
     Next R
