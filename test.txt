@@ -1,7 +1,8 @@
-' 書き込み日時：2026/12/29 14:18:38
+' 書き込み日時：2026/12/29 16:23:02
 '
 '【今回の変更】
-'  ・変更のとき、e-Info項目IDシートの項目名も新しい項目名に更新
+'  ・追加：output_file_no を上期（4～9月）と下期（10～翌3月）で分ける
+'      電力 1／2、エネルギー 3／4、GHG 6／7
 '==================================================================
 ' 81_新Excel調査票差し替え
 '==================================================================
@@ -47,6 +48,13 @@ Private Const KIND_DELETE As String = "削除"
 ' 「電力」のときは「エネルギー」も対象にする
 Private Const TEMPLATE_POWER As String = "電力"
 Private Const TEMPLATE_ENERGY As String = "エネルギー"
+Private Const TEMPLATE_GHG As String = "GHG"
+
+' 追加する output_file_no（テンプレート名、上期下期、反対の期、番号）
+Private Const FILE_NO_LIST As String = _
+    "('電力', '上期', '下期', 1), ('電力', '下期', '上期', 2), " & _
+    "('エネルギー', '上期', '下期', 3), ('エネルギー', '下期', '上期', 4), " & _
+    "('GHG', '上期', '下期', 6), ('GHG', '下期', '上期', 7)"
 
 Private Const TAG_COLOR As String = "#99FFCC"
 Private Const BACKUP_FOLDER As String = "99_BackupData"
@@ -113,10 +121,8 @@ Public Sub 新Excel調査票差し替え実行()
     Dim ZeroList As String
     Dim Stage As String
     Dim InfoAdd As Long
-    Dim InfoChg As Long
     Dim InfoDel As Long
     Dim InfoSkip As String
-    Dim InfoNone As String
     Dim ErrNo As Long
     Dim ErrDesc As String
 
@@ -188,11 +194,15 @@ Public Sub 新Excel調査票差し替え実行()
     Set KindCount = CreateObject("Scripting.Dictionary")
     Msg = 入力チェック(Data, KindCount, DeleteList)
     Set ChangeOrder = 変更の実行順(Data, Msg)
+    If KindCount(KIND_ADD) > 0 And InTemplate <> TEMPLATE_POWER And InTemplate <> TEMPLATE_ENERGY _
+       And InTemplate <> TEMPLATE_GHG Then
+        Msg = Msg & "・追加できるテンプレートは、電力・エネルギー・GHGだけです" & vbCrLf
+    End If
     If Msg <> "" Then
         MsgBox EnvHead & "10_比較結果確認を直してください。" & vbCrLf & 一覧短縮(Msg), vbExclamation
         Exit Sub
     End If
-    If KindCount.Count = 0 Then
+    If KindCount(KIND_ADD) + KindCount(KIND_CHANGE) + KindCount(KIND_DELETE) = 0 Then
         MsgBox EnvHead & "処理分類に「追加」「変更」「削除」がありません。", vbExclamation
         Exit Sub
     End If
@@ -285,7 +295,9 @@ Public Sub 新Excel調査票差し替え実行()
     For Each KindV In Where.Keys
         抽出保存 Conn, CStr(KindV), "select m.* from " & KindV & " m where " & Where(KindV), BackupDir, Stamp
     Next KindV
-    シート保存 WS_Info, BackupDir & "\" & SHEET_INFO & "_BackupData_" & Stamp & ".xlsx"
+    If KindCount(KIND_ADD) + KindCount(KIND_DELETE) > 0 Then
+        シート保存 WS_Info, BackupDir & "\" & SHEET_INFO & "_BackupData_" & Stamp & ".xlsx"
+    End If
 
     ' 削除 → 変更 → 追加
     Set Cnt = CreateObject("Scripting.Dictionary")
@@ -324,17 +336,16 @@ Public Sub 新Excel調査票差し替え実行()
 
     ' e-Info項目ID シート（DB反映後）
     Stage = "e-Info項目IDシートの更新"
-    項目IDシート更新 WS_Info, Data, InTemplate, InfoAdd, InfoChg, InfoDel, InfoSkip, InfoNone
+    項目IDシート更新 WS_Info, Data, InTemplate, InfoAdd, InfoDel, InfoSkip
 
     ' 94_MaxID は更新しない（同じSQLの再実行を止めるため）
     Msg = "完了しました。" & vbCrLf & _
           "追加：" & 件数表示(Cnt, KIND_ADD, Array(TBL_POSTING, TBL_TAG, TBL_PROMPT)) & vbCrLf & _
           "変更：" & 件数表示(Cnt, KIND_CHANGE, Array(TBL_POSTING, TBL_TAG)) & vbCrLf & _
           "削除：" & 件数表示(Cnt, KIND_DELETE, Array(TBL_POSTING, TBL_TAG, TBL_PROMPT, TBL_MAPPING)) & vbCrLf & _
-          "e-Info項目ID：追加" & InfoAdd & "、変更" & InfoChg & "、削除" & InfoDel
+          "e-Info項目ID：追加" & InfoAdd & "、削除" & InfoDel
     If ZeroList <> "" Then Msg = Msg & vbCrLf & vbCrLf & "対象0件：" & vbCrLf & 一覧短縮(ZeroList)
     If InfoSkip <> "" Then Msg = Msg & vbCrLf & vbCrLf & "項目IDが空欄のためe-Info項目IDは未更新：" & InfoSkip
-    If InfoNone <> "" Then Msg = Msg & vbCrLf & vbCrLf & "e-Info項目IDに変更前の項目名なし：" & InfoNone
 
 FINALLY:
     On Error Resume Next
@@ -354,7 +365,7 @@ FINALLY:
             Msg = "エラーのため、DBは変更していません。" & vbCrLf & Stage
         End If
         MsgBox EnvHead & Msg & vbCrLf & ErrNo & " " & ErrDesc, vbCritical
-    ElseIf Not Committed Or ZeroList <> "" Or InfoSkip <> "" Or InfoNone <> "" Then
+    ElseIf Not Committed Or ZeroList <> "" Or InfoSkip <> "" Then
         MsgBox EnvHead & Msg, vbExclamation
     Else
         MsgBox EnvHead & Msg, vbInformation
@@ -578,16 +589,26 @@ Private Function 追加SQL(ByVal PtList As String, ByVal PlList As String, ByVal
 
     Cond = 対象条件(PtList, PlList, "")
 
-    ' 既存レコードの1件目から、項目名・年月・座標以外をコピーする
+    ' 上期・下期ごとに、output_file_no が同じ既存レコードからコピーする（無ければ別の番号から）
     S = "insert into " & TBL_POSTING & " (project_id, template_id, location_id, output_file_no, " & _
         "output_determination_flg, output_display_name, output_file_name, output_file_path, domestic_foreign, " & _
         "output_item_id, item_name, years, output_coordinate) " & _
-        "select s.project_id, s.template_id, s.location_id, s.output_file_no, " & _
-        "s.output_determination_flg, s.output_display_name, s.output_file_name, s.output_file_path, s.domestic_foreign, " & _
+        "select s.project_id, s.template_id, s.location_id, s.file_no, " & _
+        "s.output_determination_flg, s.output_display_name, s.file_name, s.output_file_path, s.domestic_foreign, " & _
         採番式(Ids(1), "s.project_id, s.template_id, s.location_id, v.ym") & ", " & Q(NewName) & ", v.ym, v.coord " & _
-        "from (select distinct on (project_id, template_id, location_id) * from " & TBL_POSTING & _
-        " where " & Cond & " order by project_id, template_id, location_id, output_item_id) s " & _
-        "cross join (values " & 月別座標一覧(FiscalYear, NewCoord) & ") as v(ym, coord);"
+        "from (select distinct on (p.project_id, p.template_id, p.location_id, n.half) " & _
+        "p.project_id, p.template_id, p.location_id, n.half, n.file_no, p.output_determination_flg, " & _
+        "p.output_display_name, replace(p.output_file_name, n.other_half, n.half) as file_name, " & _
+        "p.output_file_path, p.domestic_foreign from " & TBL_POSTING & " p " & _
+        "inner join (values " & PtnList & ") as t(project_id, template_id, template_name) " & _
+        "on p.project_id = t.project_id and p.template_id = t.template_id " & _
+        "inner join (values " & FILE_NO_LIST & ") as n(template_name, half, other_half, file_no) " & _
+        "on t.template_name = n.template_name "
+    S = S & "where " & 対象条件(PtList, PlList, "p.") & " " & _
+        "order by p.project_id, p.template_id, p.location_id, n.half, " & _
+        "case when trim(cast(p.output_file_no as varchar)) = cast(n.file_no as varchar) then 0 " & _
+        "when cast(p.output_determination_flg as varchar) is distinct from '2' then 1 else 2 end, p.output_item_id) s " & _
+        "inner join (values " & 月別座標一覧(FiscalYear, NewCoord) & ") as v(ym, coord, half) on s.half = v.half;"
 
     S = S & vbLf & "insert into " & TBL_TAG & " (project_id, template_id, location_id, business_category, " & _
         "file_extension, tag_id, tag_name, color_code) " & _
@@ -738,15 +759,11 @@ Private Function 項目IDシート() As Worksheet
 
 End Function
 
-' e-Info項目ID シートを更新する（削除・追加は項目ID、変更は変更前の項目名で探す）
+' e-Info項目ID シートの行を、テンプレート名と項目IDで削除・追加する
 Private Sub 項目IDシート更新(ByVal WS As Worksheet, ByVal Data As Variant, ByVal TemplateName As String, _
-                             ByRef AddCount As Long, ByRef ChgCount As Long, ByRef DelCount As Long, _
-                             ByRef SkipRows As String, ByRef NoneRows As String)
+                             ByRef AddCount As Long, ByRef DelCount As Long, ByRef SkipRows As String)
 
     Dim DelIds As Object
-    Dim ChgRows As Object
-    Dim ChgKeys As Object
-    Dim Found As Object
     Dim HasIds As Object
     Dim AddRows As Collection
     Dim InfoData As Variant
@@ -754,14 +771,8 @@ Private Sub 項目IDシート更新(ByVal WS As Worksheet, ByVal Data As Variant
     Dim R As Long
     Dim V As Variant
     Dim Key As String
-    Dim OldName As String
-    Dim NewName As String
-    Dim ChgRow As Long
 
     Set DelIds = CreateObject("Scripting.Dictionary")
-    Set ChgRows = CreateObject("Scripting.Dictionary")
-    Set ChgKeys = CreateObject("Scripting.Dictionary")
-    Set Found = CreateObject("Scripting.Dictionary")
     Set HasIds = CreateObject("Scripting.Dictionary")
     Set AddRows = New Collection
 
@@ -773,70 +784,31 @@ Private Sub 項目IDシート更新(ByVal WS As Worksheet, ByVal Data As Variant
             Case KIND_ADD
                 Key = 比較用項目名(ValText(Data(R, C_NEW_ID)))
                 If Key <> "" Then AddRows.Add R
-            Case KIND_CHANGE
-                Key = "-"
-                OldName = ValText(Data(R, C_NAME))
-                If ValText(Data(R, C_NEW_NAME)) <> OldName And Not ChgRows.Exists(OldName) Then
-                    ChgRows(OldName) = R
-                    ' 表記ゆれ用（同じになる項目名が複数あれば使わない）
-                    If ChgKeys.Exists(比較用項目名(OldName)) Then
-                        ChgKeys(比較用項目名(OldName)) = 0
-                    Else
-                        ChgKeys(比較用項目名(OldName)) = R
-                    End If
-                End If
             Case Else
                 Key = "-"
         End Select
         If Key = "" Then SkipRows = SkipRows & IIf(SkipRows = "", "", ", ") & (RESULT_FIRST_ROW + R - 1) & "行目"
     Next R
-    If DelIds.Count = 0 And AddRows.Count = 0 And ChgRows.Count = 0 Then Exit Sub
+    If DelIds.Count = 0 And AddRows.Count = 0 Then Exit Sub
 
     Application.ScreenUpdating = False
     If WS.FilterMode Then WS.ShowAllData
 
     LastRow = 最終行(WS)
     InfoData = WS.Range(WS.Cells(1, 1), WS.Cells(LastRow, INFO_ID)).Value
-    ' 同じ表記の項目名があれば、表記ゆれでは探さない
-    For R = 1 To LastRow
-        If 比較用項目名(ValText(InfoData(R, INFO_TEMPLATE))) = 比較用項目名(TemplateName) Then
-            OldName = ValText(InfoData(R, INFO_NAME))
-            If ChgRows.Exists(OldName) Then ChgKeys(比較用項目名(OldName)) = 0
-        End If
-    Next R
     For R = LastRow To 1 Step -1
         If 比較用項目名(ValText(InfoData(R, INFO_TEMPLATE))) = 比較用項目名(TemplateName) Then
             Key = 比較用項目名(ValText(InfoData(R, INFO_ID)))
-            If Key <> "" And DelIds.Exists(Key) Then
-                WS.Rows(R).Delete
-                DelCount = DelCount + 1
-            Else
-                OldName = ValText(InfoData(R, INFO_NAME))
-                NewName = OldName
-                ChgRow = 0
-                If ChgRows.Exists(OldName) Then
-                    ChgRow = ChgRows(OldName)
-                ElseIf ChgKeys.Exists(比較用項目名(OldName)) Then
-                    ChgRow = ChgKeys(比較用項目名(OldName))
+            If Key <> "" Then
+                If DelIds.Exists(Key) Then
+                    WS.Rows(R).Delete
+                    DelCount = DelCount + 1
+                Else
+                    HasIds(Key & vbLf & 比較用項目名(ValText(InfoData(R, INFO_NAME)))) = True
                 End If
-                If ChgRow > 0 Then
-                    NewName = ValText(Data(ChgRow, C_NEW_NAME))
-                    WS.Cells(R, INFO_NAME).NumberFormat = "@"
-                    WS.Cells(R, INFO_NAME).Value = NewName
-                    ChgCount = ChgCount + 1
-                    Found(ChgRow) = True
-                End If
-                If Key <> "" Then HasIds(Key & vbLf & 比較用項目名(NewName)) = True
             End If
         End If
     Next R
-
-    ' 変更前の項目名が見つからなかった行
-    For Each V In ChgRows.Items
-        If Not Found.Exists(CLng(V)) Then
-            NoneRows = NoneRows & IIf(NoneRows = "", "", ", ") & (RESULT_FIRST_ROW + V - 1) & "行目"
-        End If
-    Next V
 
     ' A～C列の最終行の下に追加（同じ行があれば追加しない）
     LastRow = 最終行(WS)
@@ -1132,7 +1104,7 @@ Private Function 対象プロジェクト一覧(ByVal WS As Worksheet, ByVal InY
 
 End Function
 
-' 12か月分の年月と座標（追加用）
+' 12か月分の年月・座標・上期下期（追加用）
 Private Function 月別座標一覧(ByVal FiscalYear As Long, ByVal StartCoord As String) As String
 
     Dim Offsets As Variant
@@ -1155,7 +1127,8 @@ Private Function 月別座標一覧(ByVal FiscalYear As Long, ByVal StartCoord A
         End If
         If S <> "" Then S = S & ", "
         S = S & "(" & Q(Y & "/" & Format$(M, "00")) & ", " & _
-                Q(列名(StartCol + CLng(Offsets(i))) & StartRow) & ")"
+                Q(列名(StartCol + CLng(Offsets(i))) & StartRow) & ", " & _
+                Q(IIf(i < 6, "上期", "下期")) & ")"
     Next i
 
     月別座標一覧 = S
