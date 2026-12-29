@@ -1,7 +1,7 @@
-' 書き込み日時：2026/12/29 13:21:10
+' 書き込み日時：2026/12/29 13:26:02
 '
 '【今回の変更】
-'  ・メッセージの1行目に接続先（〇〇環境DB）を表示
+'  ・本番環境のとき、最初に接続確認を表示（80と同じ）
 '==================================================================
 ' 81_新Excel調査票差し替え
 '==================================================================
@@ -148,6 +148,9 @@ Public Sub 新Excel調査票差し替え実行()
             EnvName = ""
     End Select
     If EnvName <> "" Then EnvHead = "接続先：" & EnvName & "環境DB" & vbCrLf & vbCrLf
+    If EnvName = "本番" Then
+        If MsgBox(EnvHead & "接続しますか？", vbYesNo + vbExclamation + vbDefaultButton2) <> vbYes Then Exit Sub
+    End If
 
     ' 比較条件
     InYear = Left$(Trim$(Replace(StrConv(CellText(WS_Set.Range("A2")), vbNarrow), "年度", "")), 4)
