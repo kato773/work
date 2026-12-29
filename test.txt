@@ -1,14 +1,12 @@
-' 書き込み日時：2026/12/29 13:16:44
+' 書き込み日時：2026/12/29 13:19:02
 '
 '【今回の変更】
-'  ・メッセージの1行目に接続先（〇〇環境DB）を表示
-'  ・完了メッセージの最後に、10_比較結果確認シートの案内を表示
+'  ・「SQLを作成しました」のメッセージから（J列）を削除
 '==================================================================
-' 80_新旧比較
+' 81_新Excel調査票差し替え
 '==================================================================
 Option Explicit
 
-' シート名
 Private Const SHEET_MENU As String = "MENU"
 Private Const SHEET_SETTING As String = "80_新旧比較"
 Private Const SHEET_RESULT As String = "10_比較結果確認"
@@ -16,77 +14,115 @@ Private Const SHEET_PROJECT As String = "91_ProjectM"
 Private Const SHEET_LOCATION As String = "92_LocationID"
 Private Const SHEET_TEMPLATE As String = "93_TemplateID"
 Private Const SHEET_MAX_ID As String = "94_MaxID"
-Private Const SHEET_NEW As String = "新Excel調査票"
 Private Const SHEET_INFO As String = "e-Info項目ID"
 
-' 新Excel調査票・e-Info項目ID の列
-Private Const COL_TEMPLATE As Long = 1
-Private Const COL_NAME As Long = 2
-Private Const COL_ID As Long = 3
+Private Const TBL_POSTING As String = "sihon_egdata_pg_table_postingfield"
+Private Const TBL_MAPPING As String = "sihon_egdata_pg_table_mapping"
+Private Const TBL_TAG As String = "sihon_egdata_pg_table_tag"
+Private Const TBL_PROMPT As String = "sihon_egdata_pg_table_prompt"
 
-' 新Excel調査票ファイル
-Private Const NEW_FOLDER As String = "新Excel調査票"
-Private Const NEW_CONTROL_SHEET As String = "コントロール"
+Private Const MAPPING_OUTPUT_COLS As String = _
+    "m.output_item_id1, m.output_item_id2, m.output_item_id3, m.output_item_id4, m.output_item_id5, " & _
+    "m.output_item_id6, m.output_item_id7, m.output_item_id8, m.output_item_id9, m.output_item_id10"
 
-' 一次判定（D列）
-Private Const MSG_NO_CHANGE As String = "更新不要：項目名、座標変更無し"
-Private Const MSG_COORD_CHANGE As String = "更新必要：項目名変更無し、座標変更あり"
-Private Const MSG_NAME_CHANGE As String = "更新必要：項目名変更あり、座標変更無し"
-Private Const MSG_BOTH_CHANGE As String = "更新必要：項目名、座標変更あり"
-Private Const MSG_DELETE As String = "削除対象：新Excel調査票に項目IDなし"
-Private Const MSG_NO_ID As String = "確認必要：e-Info項目IDに登録なし"
-Private Const MSG_MULTI_ID As String = "確認必要：e-Info項目IDに同じ項目名が複数あり"
+' 10_比較結果確認の列
+Private Const RESULT_FIRST_ROW As Long = 2
+Private Const C_ID As Long = 1
+Private Const C_NAME As Long = 2
+Private Const C_KIND As Long = 5
+Private Const C_NEW_ID As Long = 6
+Private Const C_NEW_NAME As Long = 7
+Private Const C_NEW_COORD As Long = 8
+Private Const SQL_COL As String = "J"
 
-' 処理分類（E列）
+' e-Info項目ID の列
+Private Const INFO_TEMPLATE As Long = 1
+Private Const INFO_NAME As Long = 2
+Private Const INFO_ID As Long = 3
+
+Private Const KIND_ADD As String = "追加"
 Private Const KIND_CHANGE As String = "変更"
 Private Const KIND_DELETE As String = "削除"
 
-' 10_比較結果確認
-Private Const NEW_COORD_COL As String = "D"
-Private Const RESULT_FIRST_ROW As Long = 2
-Private Const EXTRA_BORDER_ROWS As Long = 10
-Private Const TABLE_LAST_COL As String = "H"
-
-' 行の色
-Private Const COLOR_NO_CHANGE_BACK As Long = &HD9D9D9
-Private Const COLOR_NO_CHANGE_FONT As Long = &H808080
-Private Const COLOR_CHANGE_BACK As Long = &HFFFF&
-Private Const COLOR_NOT_FOUND_BACK As Long = &H84B0F4
-
-Private Const SQL_OUT_CELL As String = "H1"
+' 「電力」のときは「エネルギー」も対象にする
+Private Const TEMPLATE_POWER As String = "電力"
 Private Const TEMPLATE_ENERGY As String = "エネルギー"
-Private Const HIDE_HEADERS As String = "|list_key|list_tag_name|half|"
 
-Public Sub 新旧比較()
+Private Const TAG_COLOR As String = "#99FFCC"
+Private Const BACKUP_FOLDER As String = "99_BackupData"
+Private Const MAX_CELL_LEN As Long = 32000
+Private Const MAX_LIST_LINES As Long = 15
 
-    Dim Conn As Object
-    Dim Rs As Object
+' 転記先座標の列のずらし方（4月～3月）
+Private Const MONTH_COL_OFFSETS As String = "0,1,2,3,4,5,0,1,2,3,4,5"
+Private Const YM_EXPR As String = "replace(left(cast(years as varchar), 7), '-', '/')"
+
+' 採番（1：転記先項目　2：タグ　3：プロンプト）
+Private Type IdInfo
+    Prefix As String
+    Digits As Long
+    Number As Variant
+End Type
+
+Public Sub 新Excel調査票差し替え実行()
+
     Dim WS_Set As Worksheet
     Dim WS_Res As Worksheet
-    Dim DB_DSN As String
-    Dim EnvName As String
+    Dim WS_Max As Worksheet
+    Dim WS_Info As Worksheet
+    Dim Msg As String
     Dim InYear As String
     Dim InHalf As String
     Dim InProject As String
     Dim InTemplate As String
-    Dim YearMonth As String
-    Dim ProjTplList As String
-    Dim HitCount As Long
-    Dim Cnt(1 To 7) As Long
-    Dim InfoDict As Object
-    Dim NgRows As String
-    Dim Msg As String
+    Dim PtList As String
+    Dim PlList As String
+    Dim PtnList As String
+    Dim GroupCount As Long
+    Dim MaxID(1 To 3) As String
+    Dim Ids(1 To 3) As IdInfo
+    Dim LastRow As Long
+    Dim Data As Variant
+    Dim SqlArr() As String
+    Dim R As Long
+    Dim i As Long
+    Dim Kind As String
+    Dim OldName As String
+    Dim NewName As String
+    Dim NewCoord As String
+    Dim DeleteList As String
+    Dim KindCount As Object
+    Dim ChangeOrder As Collection
+    Dim ExecRows As Collection
+    Dim Where As Object
+    Dim DB_DSN As String
+    Dim EnvName As String
+    Dim Conn As Object
+    Dim InTrans As Boolean
+    Dim Committed As Boolean
+    Dim BackupDir As String
+    Dim Stamp As String
+    Dim KindV As Variant
+    Dim RowV As Variant
+    Dim Stmt As Variant
+    Dim StmtSQL As String
+    Dim TableName As String
+    Dim Affected As Long
+    Dim Cnt As Object
+    Dim ZeroList As String
+    Dim Stage As String
+    Dim InfoAdd As Long
+    Dim InfoDel As Long
+    Dim InfoSkip As String
     Dim ErrNo As Long
     Dim ErrDesc As String
-    Dim StartTime As Single
-    Dim ProcTime As Long
 
     On Error GoTo ERR_HANDLER
 
-    StartTime = Timer
-
     Msg = シート不足一覧(Array(SHEET_MENU, SHEET_SETTING, SHEET_RESULT, SHEET_PROJECT, _
                                SHEET_LOCATION, SHEET_TEMPLATE, SHEET_MAX_ID))
+    Set WS_Info = 項目IDシート()
+    If WS_Info Is Nothing Then Msg = Msg & "・" & SHEET_INFO & vbCrLf
     If Msg <> "" Then
         MsgBox "シートがありません。" & vbCrLf & Msg, vbExclamation
         Exit Sub
@@ -94,6 +130,7 @@ Public Sub 新旧比較()
 
     Set WS_Set = ThisWorkbook.Worksheets(SHEET_SETTING)
     Set WS_Res = ThisWorkbook.Worksheets(SHEET_RESULT)
+    Set WS_Max = ThisWorkbook.Worksheets(SHEET_MAX_ID)
 
     ' 接続先
     Select Case ThisWorkbook.Worksheets(SHEET_MENU).Range("AR3").Value
@@ -107,13 +144,8 @@ Public Sub 新旧比較()
             DB_DSN = "sihon-egdata-stg-postgresql"
             EnvName = "本番"
         Case Else
-            MsgBox "接続先環境を選択してください。", vbExclamation
-            Exit Sub
+            EnvName = ""
     End Select
-
-    If EnvName = "本番" Then
-        If MsgBox("接続先：" & EnvName & "環境DB" & vbCrLf & vbCrLf & "接続しますか？", vbYesNo + vbExclamation + vbDefaultButton2) <> vbYes Then Exit Sub
-    End If
 
     ' 比較条件
     InYear = Left$(Trim$(Replace(StrConv(CellText(WS_Set.Range("A2")), vbNarrow), "年度", "")), 4)
@@ -122,99 +154,204 @@ Public Sub 新旧比較()
     InTemplate = CellText(WS_Set.Range("D2"))
 
     If Not InYear Like "####" Then Msg = Msg & "・A2 年度" & vbCrLf
-    Select Case InHalf
-        Case "上期": YearMonth = InYear & "/04"
-        Case "下期": YearMonth = InYear & "/10"
-        Case Else:   Msg = Msg & "・B2 上期下期" & vbCrLf
-    End Select
+    If InHalf <> "上期" And InHalf <> "下期" Then Msg = Msg & "・B2 上期下期" & vbCrLf
     If InTemplate = "" Then Msg = Msg & "・D2 テンプレート名" & vbCrLf
-
     If Msg <> "" Then
-        MsgBox "接続先：" & EnvName & "環境DB" & vbCrLf & vbCrLf & "比較条件を入力してください。" & vbCrLf & Msg, vbExclamation
+        MsgBox "80_新旧比較の条件を入力してください。" & vbCrLf & Msg, vbExclamation
         Exit Sub
     End If
 
-    Application.ScreenUpdating = False
-    Application.StatusBar = "DBから取得中…"
+    ' 対象のプロジェクト・テンプレート・ロケーション
+    Msg = 対象一覧作成(InProject, InYear, InHalf, InTemplate, PtList, PlList, PtnList, GroupCount)
+    For i = 1 To 3
+        MaxID(i) = CellText(WS_Max.Cells(2, i))
+        If Not ID分解(MaxID(i), Ids(i)) Then Msg = Msg & "・94_MaxID " & 列名(i) & "2" & vbCrLf
+    Next i
+    If CellText(WS_Res.Range("A1")) <> "項目ID" Then Msg = Msg & "・10_比較結果確認の列" & vbCrLf
+    If Msg <> "" Then
+        MsgBox "80_新旧比較ボタンを押し直してください。" & vbCrLf & Msg, vbExclamation
+        Exit Sub
+    End If
 
-    ' 1. 91～94シート
+    ' 10_比較結果確認の読み込みとチェック
+    LastRow = 最終行(WS_Res)
+    If LastRow < RESULT_FIRST_ROW Then LastRow = RESULT_FIRST_ROW
+    Data = WS_Res.Range(WS_Res.Cells(RESULT_FIRST_ROW, 1), WS_Res.Cells(LastRow, C_NEW_COORD)).Value
+
+    Set KindCount = CreateObject("Scripting.Dictionary")
+    Msg = 入力チェック(Data, KindCount, DeleteList)
+    Set ChangeOrder = 変更の実行順(Data, Msg)
+    If Msg <> "" Then
+        MsgBox "10_比較結果確認を直してください。" & vbCrLf & 一覧短縮(Msg), vbExclamation
+        Exit Sub
+    End If
+    If KindCount.Count = 0 Then
+        MsgBox "処理分類に「追加」「変更」「削除」がありません。", vbExclamation
+        Exit Sub
+    End If
+
+    If KindCount(KIND_DELETE) > 0 Then
+        If MsgBox("次の項目を、タグ・プロンプト・マッピングも含めて削除します。よろしいですか？" & vbCrLf & _
+                  一覧短縮(DeleteList), vbYesNo + vbExclamation + vbDefaultButton2) <> vbYes Then Exit Sub
+    End If
+
+    ' SQL作成
+    ReDim SqlArr(1 To UBound(Data, 1))
+    Set Where = CreateObject("Scripting.Dictionary")
+
+    For R = 1 To UBound(Data, 1)
+        OldName = ValText(Data(R, C_NAME))
+        NewName = ValText(Data(R, C_NEW_NAME))
+        NewCoord = ValText(Data(R, C_NEW_COORD))
+
+        Select Case ValText(Data(R, C_KIND))
+            Case KIND_CHANGE
+                SqlArr(R) = 変更SQL(PtList, PlList, OldName, NewName, NewCoord, CLng(InYear), Where)
+            Case KIND_DELETE
+                SqlArr(R) = 削除SQL(PtList, PlList, OldName, Where)
+            Case KIND_ADD
+                SqlArr(R) = 追加SQL(PtList, PlList, PtnList, NewName, NewCoord, CLng(InYear), GroupCount, Ids)
+        End Select
+    Next R
+
+    ' J列に書く（長すぎるSQLは途中まで。実行は全文で行う）
+    WS_Res.Range(SQL_COL & RESULT_FIRST_ROW & ":" & SQL_COL & WS_Res.Rows.Count).ClearContents
+    For R = 1 To UBound(SqlArr)
+        If SqlArr(R) <> "" Then
+            With WS_Res.Range(SQL_COL & (RESULT_FIRST_ROW + R - 1))
+                .NumberFormat = "@"
+                .WrapText = False
+                If Len(SqlArr(R)) > MAX_CELL_LEN Then
+                    .Value = Left$(SqlArr(R), MAX_CELL_LEN) & "…（以降省略）"
+                Else
+                    .Value = SqlArr(R)
+                End If
+            End With
+        End If
+    Next R
+
+    ' 実行確認
+    If EnvName = "" Then
+        MsgBox "SQLを作成しました。" & vbCrLf & "接続先環境が未選択のため、実行はしていません。", vbExclamation
+        Exit Sub
+    End If
+    If MsgBox("SQLを作成しました。" & vbCrLf & _
+              "追加：" & CLng(KindCount(KIND_ADD)) & "件　変更：" & CLng(KindCount(KIND_CHANGE)) & _
+              "件　削除：" & CLng(KindCount(KIND_DELETE)) & "件" & vbCrLf & vbCrLf & _
+              EnvName & "環境DBに実行しますか？", _
+              vbYesNo + vbQuestion + vbDefaultButton2) <> vbYes Then Exit Sub
+    If EnvName = "本番" Then
+        If MsgBox("本番データを変更します。よろしいですか？", _
+                  vbYesNo + vbExclamation + vbDefaultButton2) <> vbYes Then Exit Sub
+    End If
+
+    If ThisWorkbook.Path = "" Or LCase$(Left$(ThisWorkbook.Path, 4)) = "http" Then
+        MsgBox "このブックをPCのフォルダに保存してください。", vbExclamation
+        Exit Sub
+    End If
+    BackupDir = ThisWorkbook.Path & "\" & BACKUP_FOLDER
+    If Dir(BackupDir, vbDirectory) = "" Then MkDir BackupDir
+    Stamp = Format$(Now, "yyyymmddhhnnss")
+
+    Stage = "DB接続"
+    Application.StatusBar = "SQLを実行中…"
     Set Conn = CreateObject("ADODB.Connection")
     Conn.Open "DSN=" & DB_DSN
-    参照シート更新 Conn
 
-    ProjTplList = 対象条件(InProject, InYear, InHalf, InTemplate)
-    If ProjTplList = "" Then
-        Msg = "条件に合うプロジェクト・テンプレートがありません。"
-        GoTo FINALLY
+    Conn.BeginTrans
+    InTrans = True
+
+    ' 80ボタンのあとにIDが増えていたら止める（二重登録の防止）
+    If KindCount(KIND_ADD) > 0 Then
+        If 最大ID(Conn, "output_item_id", TBL_POSTING, "OU00", "OU0000000000") <> MaxID(1) Or _
+           最大ID(Conn, "tag_id", TBL_TAG, "TG00", "TG00000000") <> MaxID(2) Or _
+           最大ID(Conn, "prompt_id", TBL_PROMPT, "PM00", "PM00000000") <> MaxID(3) Then
+            Conn.RollbackTrans
+            InTrans = False
+            Msg = "IDの最大値が変わっています。80_新旧比較ボタンを押し直してください。"
+            GoTo FINALLY
+        End If
     End If
 
-    ' 2. 新Excel調査票
-    Application.StatusBar = "新Excel調査票を読み込み中…"
-    Msg = 新調査票取込(InTemplate, InHalf, NgRows)
-    If Msg <> "" Then GoTo FINALLY
-
-    ' 3. 転記先項目
-    Application.StatusBar = "比較中…"
-    Set Rs = Conn.Execute(転記先項目SQL(WS_Set, ProjTplList, YearMonth, InTemplate))
-
-    Application.EnableEvents = False
-    HitCount = 結果貼り付け(WS_Res, Rs, InHalf)
-    Rs.Close
-
-    ' 4. 項目ID付与・比較・判定
-    If HitCount > 0 Then
-        Set InfoDict = 項目ID辞書(InTemplate)
-        新調査票照合 WS_Res, ThisWorkbook.Worksheets(SHEET_NEW), InfoDict, HitCount, Cnt
+    ' 実行前データの保存
+    Stage = "実行前データの保存"
+    For Each KindV In Where.Keys
+        抽出保存 Conn, CStr(KindV), "select m.* from " & KindV & " m where " & Where(KindV), BackupDir, Stamp
+    Next KindV
+    If KindCount(KIND_ADD) + KindCount(KIND_DELETE) > 0 Then
+        シート保存 WS_Info, BackupDir & "\" & SHEET_INFO & "_BackupData_" & Stamp & ".xlsx"
     End If
 
-    With WS_Res.Range("A" & RESULT_FIRST_ROW & ":" & TABLE_LAST_COL & _
-                      (RESULT_FIRST_ROW + HitCount + EXTRA_BORDER_ROWS - 1)).Borders
-        .LineStyle = xlContinuous
-        .Weight = xlThin
-        .ColorIndex = xlAutomatic
-    End With
-    If HitCount > 0 Then 一次判定色付け WS_Res, HitCount
+    ' 削除 → 変更 → 追加
+    Set Cnt = CreateObject("Scripting.Dictionary")
+    For Each KindV In Array(KIND_DELETE, KIND_CHANGE, KIND_ADD)
+        Kind = CStr(KindV)
+        If Kind = KIND_CHANGE Then
+            Set ExecRows = ChangeOrder
+        Else
+            Set ExecRows = New Collection
+            For R = 1 To UBound(Data, 1)
+                If ValText(Data(R, C_KIND)) = Kind Then ExecRows.Add R
+            Next R
+        End If
 
-    ProcTime = CLng(Timer - StartTime)
-    If ProcTime < 0 Then ProcTime = ProcTime + 86400
-    With ThisWorkbook.Worksheets(SHEET_MENU)
-        .Range("P8").Value = EnvName
-        .Range("S8").NumberFormat = "0""秒"""
-        .Range("S8").Value = ProcTime
-    End With
+        For Each RowV In ExecRows
+            R = CLng(RowV)
+            For Each Stmt In Split(SqlArr(R), ";" & vbLf)
+                StmtSQL = CStr(Stmt)
+                If Right$(StmtSQL, 1) = ";" Then StmtSQL = Left$(StmtSQL, Len(StmtSQL) - 1)
+                TableName = 対象テーブル(StmtSQL)
+                Stage = (RESULT_FIRST_ROW + R - 1) & "行目 " & Kind & "（" & テーブル名(TableName) & "）"
 
-    If HitCount = 0 Then
-        Msg = "該当する転記先項目がありません。"
-    Else
-        Msg = "完了しました。" & vbCrLf & _
-              "・変更不要：" & Cnt(1) & "件" & vbCrLf & _
-              "・更新必要：" & (Cnt(2) + Cnt(3) + Cnt(4)) & "件" & vbCrLf & _
-              "・削除対象：" & Cnt(5) & "件"
-        If InfoDict.Count = 0 Then Msg = Msg & vbCrLf & "※e-Info項目IDに「" & InTemplate & "」の項目がありません。"
-    End If
-    If NgRows <> "" Then Msg = Msg & vbCrLf & "※新Excel調査票で読めない行：" & NgRows
+                Affected = 0
+                Conn.Execute StmtSQL, Affected
+                Cnt(Kind & TableName) = Cnt(Kind & TableName) + Affected
+                If Affected = 0 And (TableName = TBL_POSTING Or TableName = TBL_TAG) Then
+                    ZeroList = ZeroList & "・" & Stage & vbCrLf
+                End If
+            Next Stmt
+        Next RowV
+    Next KindV
+
+    Conn.CommitTrans
+    InTrans = False
+    Committed = True
+
+    ' e-Info項目ID シート（DB反映後）
+    Stage = "e-Info項目IDシートの更新"
+    項目IDシート更新 WS_Info, Data, InTemplate, InfoAdd, InfoDel, InfoSkip
+
+    ' 94_MaxID は更新しない（同じSQLの再実行を止めるため）
+    Msg = "完了しました。" & vbCrLf & _
+          "追加：" & 件数表示(Cnt, KIND_ADD, Array(TBL_POSTING, TBL_TAG, TBL_PROMPT)) & vbCrLf & _
+          "変更：" & 件数表示(Cnt, KIND_CHANGE, Array(TBL_POSTING, TBL_TAG)) & vbCrLf & _
+          "削除：" & 件数表示(Cnt, KIND_DELETE, Array(TBL_POSTING, TBL_TAG, TBL_PROMPT, TBL_MAPPING)) & vbCrLf & _
+          "e-Info項目ID：追加" & InfoAdd & "、削除" & InfoDel
+    If ZeroList <> "" Then Msg = Msg & vbCrLf & vbCrLf & "対象0件：" & vbCrLf & 一覧短縮(ZeroList)
+    If InfoSkip <> "" Then Msg = Msg & vbCrLf & vbCrLf & "項目IDが空欄のためe-Info項目IDは未更新：" & InfoSkip
 
 FINALLY:
     On Error Resume Next
-    If Not Rs Is Nothing Then
-        If Rs.State <> 0 Then Rs.Close
-    End If
     If Not Conn Is Nothing Then
+        If InTrans Then Conn.RollbackTrans
         If Conn.State <> 0 Then Conn.Close
     End If
-    参照シート非表示
-    Application.EnableEvents = True
     Application.StatusBar = False
+    Application.DisplayAlerts = True
     Application.ScreenUpdating = True
     On Error GoTo 0
 
     If ErrNo <> 0 Then
-        MsgBox "接続先：" & EnvName & "環境DB" & vbCrLf & vbCrLf & ErrNo & vbCrLf & ErrDesc, vbExclamation, "エラー"
-    ElseIf Left$(Msg, 2) = "完了" Then
-        MsgBox "接続先：" & EnvName & "環境DB" & vbCrLf & vbCrLf & Msg & vbCrLf & vbCrLf & _
-               "10_比較結果確認シートを確認してください。", vbInformation
+        If Committed Then
+            Msg = "DBは更新済みですが、" & Stage & "でエラーになりました。"
+        Else
+            Msg = "エラーのため、DBは変更していません。" & vbCrLf & Stage
+        End If
+        MsgBox Msg & vbCrLf & ErrNo & " " & ErrDesc, vbCritical
+    ElseIf Not Committed Or ZeroList <> "" Or InfoSkip <> "" Then
+        MsgBox Msg, vbExclamation
     Else
-        MsgBox "接続先：" & EnvName & "環境DB" & vbCrLf & vbCrLf & Msg, vbExclamation
+        MsgBox Msg, vbInformation
     End If
     Exit Sub
 
@@ -225,63 +362,21 @@ ERR_HANDLER:
 
 End Sub
 
-' 91～94シートを更新
-Private Sub 参照シート更新(ByVal Conn As Object)
-
-    出力SQL結果 Conn, _
-        "select * from sihon_egdata_pg_table_project order by project_id, years", _
-        SHEET_PROJECT
-    ProjectListKey追加 ThisWorkbook.Worksheets(SHEET_PROJECT)
-    シート仕上げ ThisWorkbook.Worksheets(SHEET_PROJECT)
-
-    出力SQL結果 Conn, _
-        "select a.project_id, b.location_id, b.location_name " & _
-        "from sihon_egdata_pg_table_project a " & _
-        "inner join sihon_egdata_pg_table_basemaster b on a.base_id = b.base_id " & _
-        "order by a.project_id, b.location_id", _
-        SHEET_LOCATION
-    シート仕上げ ThisWorkbook.Worksheets(SHEET_LOCATION)
-
-    出力SQL結果 Conn, _
-        "select * from sihon_egdata_pg_table_template order by project_id, template_id", _
-        SHEET_TEMPLATE
-    シート仕上げ ThisWorkbook.Worksheets(SHEET_TEMPLATE)
-
-    最大ID出力 Conn, 1, "output_item_id", "sihon_egdata_pg_table_postingfield", "OU00", "OU0000000000"
-    最大ID出力 Conn, 2, "tag_id", "sihon_egdata_pg_table_tag", "TG00", "TG00000000"
-    最大ID出力 Conn, 3, "prompt_id", "sihon_egdata_pg_table_prompt", "PM00", "PM00000000"
-
-End Sub
-
-' IDの最大値を 94_MaxID に書く（0件なら ZeroID）
-Private Sub 最大ID出力(ByVal Conn As Object, ByVal ColNo As Long, ByVal FieldName As String, _
-                       ByVal TableName As String, ByVal Prefix As String, ByVal ZeroID As String)
-
-    Dim Rs As Object
-    Dim MaxID As String
-
-    Set Rs = Conn.Execute("select max(" & FieldName & ") as max_id from " & TableName & _
-                          " where " & FieldName & " like '" & Prefix & "%'")
-    MaxID = Trim$(Rs.Fields("max_id").Value & "")
-    Rs.Close
-    If MaxID = "" Then MaxID = ZeroID
-
-    With ThisWorkbook.Worksheets(SHEET_MAX_ID)
-        .Cells(1, ColNo).Value = "max_" & FieldName
-        .Cells(2, ColNo).NumberFormat = "@"
-        .Cells(2, ColNo).Value = MaxID
-    End With
-
-End Sub
-
-' SQL用の ('project_id', 'template_id'), … を作る（該当なしは空）
-Private Function 対象条件(ByVal InProject As String, ByVal InYear As String, _
-                          ByVal InHalf As String, ByVal InTemplate As String) As String
+' 対象のプロジェクト・テンプレート・ロケーションの一覧を作る（戻り値：エラー内容）
+'   PtList：(project_id, template_id)　PlList：(project_id, location_id)
+'   PtnList：(project_id, template_id, template_name)　GroupCount：組み合わせ数
+Private Function 対象一覧作成(ByVal InProject As String, ByVal InYear As String, ByVal InHalf As String, _
+                              ByVal InTemplate As String, ByRef PtList As String, ByRef PlList As String, _
+                              ByRef PtnList As String, ByRef GroupCount As Long) As String
 
     Dim ProjectIDs As Variant
+    Dim TplNames As Variant
     Dim PID As Variant
+    Dim TplName As Variant
     Dim TemplateID As String
-    Dim S As String
+    Dim LocList As String
+    Dim LocCount As Long
+    Dim Msg As String
 
     If InProject <> "" Then
         ProjectIDs = Array(InProject)
@@ -289,849 +384,595 @@ Private Function 対象条件(ByVal InProject As String, ByVal InYear As String,
         ProjectIDs = 対象プロジェクト一覧(ThisWorkbook.Worksheets(SHEET_PROJECT), InYear, InHalf)
     End If
 
+    If InTemplate = TEMPLATE_POWER Then
+        TplNames = Array(TEMPLATE_POWER, TEMPLATE_ENERGY)
+    Else
+        TplNames = Array(InTemplate)
+    End If
+
     For Each PID In ProjectIDs
-        TemplateID = テンプレートID取得(ThisWorkbook.Worksheets(SHEET_TEMPLATE), CStr(PID), InTemplate)
-        If TemplateID <> "" Then
-            If S <> "" Then S = S & ", "
-            S = S & "(" & Q(CStr(PID)) & ", " & Q(TemplateID) & ")"
+        If テンプレートID取得(ThisWorkbook.Worksheets(SHEET_TEMPLATE), CStr(PID), InTemplate) <> "" Then
+            LocList = 事業所一覧(ThisWorkbook.Worksheets(SHEET_LOCATION), CStr(PID), LocCount)
+            If LocCount = 0 Then
+                Msg = Msg & "・" & PID & " のロケーションがありません" & vbCrLf
+            Else
+                PlList = PlList & IIf(PlList = "", "", ", ") & LocList
+                For Each TplName In TplNames
+                    TemplateID = テンプレートID取得(ThisWorkbook.Worksheets(SHEET_TEMPLATE), CStr(PID), CStr(TplName))
+                    If TemplateID <> "" Then
+                        PtList = PtList & IIf(PtList = "", "", ", ") & "(" & Q(CStr(PID)) & ", " & Q(TemplateID) & ")"
+                        PtnList = PtnList & IIf(PtnList = "", "", ", ") & "(" & Q(CStr(PID)) & ", " & _
+                                  Q(TemplateID) & ", " & Q(CStr(TplName)) & ")"
+                        GroupCount = GroupCount + LocCount
+                    End If
+                Next TplName
+            End If
         End If
     Next PID
 
-    対象条件 = S
+    If Msg = "" And PtList = "" Then Msg = "・条件に合うプロジェクト・テンプレートがありません" & vbCrLf
+    対象一覧作成 = Msg
 
 End Function
 
-' 転記先項目のSELECT文を作り、80_新旧比較 H1 にも書く
-Private Function 転記先項目SQL(ByVal WS_Set As Worksheet, ByVal ProjTplList As String, _
-                               ByVal YearMonth As String, ByVal InTemplate As String) As String
+' 10_比較結果確認の入力チェック（戻り値：エラー内容）
+Private Function 入力チェック(ByVal Data As Variant, ByVal KindCount As Object, _
+                              ByRef DeleteList As String) As String
 
-    Dim SQL As String
-    Dim FileNoCond As String
-
-    If InTemplate = TEMPLATE_ENERGY Then
-        FileNoCond = "and coalesce(trim(cast(pf.output_file_no as varchar)), '') not in ('1', '2') "
-    End If
-
-    ' 先頭の1事業所分だけを取る
-    SQL = "with base as (" & _
-            "select pf.project_id, pf.location_id, pf.output_item_id, " & _
-            "pf.item_name, pf.output_coordinate " & _
-            "from sihon_egdata_pg_table_postingfield pf " & _
-            "where (pf.project_id, pf.template_id) in (" & ProjTplList & ") " & _
-            "and cast(pf.output_determination_flg as varchar) is distinct from '2' " & _
-            FileNoCond & _
-            "and replace(left(cast(pf.years as varchar), 7), '-', '/') = " & Q(YearMonth) & _
-          "), first_row as (" & _
-            "select project_id, location_id from base " & _
-            "order by project_id, location_id, output_item_id limit 1" & _
-          ") " & _
-          "select b.item_name, b.output_coordinate " & _
-          "from base b " & _
-          "inner join first_row f " & _
-          "on b.project_id = f.project_id " & _
-          "and b.location_id is not distinct from f.location_id " & _
-          "order by b.output_item_id"
-
-    With WS_Set.Range(SQL_OUT_CELL)
-        .NumberFormat = "@"
-        .WrapText = False
-        .Value = SQL
-    End With
-
-    転記先項目SQL = SQL
-
-End Function
-
-' 10_比較結果確認をクリアして B2 から貼り付ける（戻り値：件数）
-Private Function 結果貼り付け(ByVal WS_Res As Worksheet, ByVal Rs As Object, ByVal InHalf As String) As Long
-
-    Dim LastRow As Long
-
-    If WS_Res.FilterMode Then WS_Res.ShowAllData
-    結果シート列合わせ WS_Res
-
-    LastRow = 最終行(WS_Res)
-    If LastRow >= RESULT_FIRST_ROW Then
-        With WS_Res.Range(WS_Res.Rows(RESULT_FIRST_ROW), WS_Res.Rows(LastRow))
-            .ClearContents
-            .Borders.LineStyle = xlNone
-            .Interior.Pattern = xlNone
-            .Font.ColorIndex = xlAutomatic
-            .Font.Bold = False
-        End With
-    End If
-
-    WS_Res.Range("A1").Value = "項目ID"
-    If CellText(WS_Res.Range("B1")) = "" Then WS_Res.Range("B1").Value = "転記先項目名"
-    WS_Res.Range("C1").Value = IIf(InHalf = "上期", "転記先座標(4月)", "転記先座標(10月)")
-    WS_Res.Range("D1").Value = "一次判定"
-    If CellText(WS_Res.Range("E1")) = "" Then WS_Res.Range("E1").Value = "処理分類"
-    WS_Res.Range("F1").Value = "新項目ID"
-    If CellText(WS_Res.Range("G1")) = "" Then WS_Res.Range("G1").Value = "新転記先項目名"
-    If CellText(WS_Res.Range("H1")) = "" Then WS_Res.Range("H1").Value = "新転記先座標"
-    WS_Res.Columns("A").Hidden = False
-
-    WS_Res.Range("B" & RESULT_FIRST_ROW & ":C" & WS_Res.Rows.Count).NumberFormat = "@"
-    If Not Rs.EOF Then
-        結果貼り付け = WS_Res.Range("B" & RESULT_FIRST_ROW).CopyFromRecordset(Rs)
-    End If
-
-End Function
-
-' 旧レイアウトなら項目ID・新項目IDの列を追加する
-Private Sub 結果シート列合わせ(ByVal WS_Res As Worksheet)
-
-    Dim Moved As Boolean
-
-    If Left$(CellText(WS_Res.Range("B1")), 5) = "転記先座標" Then
-        WS_Res.Columns(1).Insert Shift:=xlToRight, CopyOrigin:=xlFormatFromRightOrBelow
-        WS_Res.Columns(1).Validation.Delete
-        WS_Res.Columns(1).ColumnWidth = 16
-        Moved = True
-    End If
-
-    If Moved Or InStr(1, CellText(WS_Res.Range("F1")), "項目名", vbBinaryCompare) > 0 Then
-        WS_Res.Columns(6).Insert Shift:=xlToRight, CopyOrigin:=xlFormatFromRightOrBelow
-        WS_Res.Columns(6).Validation.Delete
-        WS_Res.Columns(6).ColumnWidth = 16
-    End If
-
-End Sub
-
-' e-Info項目ID シートから、D2 と同じテンプレートの 項目名 → 項目ID の辞書を作る（複数IDは vbLf 区切り）
-Private Function 項目ID辞書(ByVal TemplateName As String) As Object
-
-    Dim Dict As Object
-    Dim WS As Worksheet
-    Dim SH As Worksheet
-    Dim Data As Variant
+    Dim ExistDict As Object
+    Dim AddDict As Object
     Dim R As Long
+    Dim Head As String
+    Dim Kind As String
+    Dim OldName As String
+    Dim NewName As String
+    Dim NewCoord As String
     Dim Key As String
-    Dim IdText As String
+    Dim CoordCol As Long
+    Dim CoordRow As Long
+    Dim Msg As String
 
-    Set Dict = CreateObject("Scripting.Dictionary")
-    Set 項目ID辞書 = Dict
-
-    For Each SH In ThisWorkbook.Worksheets
-        If StrComp(比較用項目名(SH.Name), 比較用項目名(SHEET_INFO), vbTextCompare) = 0 Then
-            Set WS = SH
-            Exit For
-        End If
-    Next SH
-    If WS Is Nothing Then Exit Function
-
-    Data = WS.Range(WS.Cells(1, 1), WS.Cells(最終行(WS), COL_ID)).Value
+    Set ExistDict = CreateObject("Scripting.Dictionary")
+    Set AddDict = CreateObject("Scripting.Dictionary")
 
     For R = 1 To UBound(Data, 1)
-        If 比較用項目名(値の文字(Data(R, COL_TEMPLATE))) = 比較用項目名(TemplateName) Then
-            Key = 比較用項目名(値の文字(Data(R, COL_NAME)))
-            IdText = 値の文字(Data(R, COL_ID))
-            If Key <> "" And IdText <> "" Then
-                If Not Dict.Exists(Key) Then
-                    Dict.Add Key, IdText
-                ElseIf InStr(1, vbLf & Dict(Key) & vbLf, vbLf & IdText & vbLf, vbBinaryCompare) = 0 Then
-                    Dict(Key) = Dict(Key) & vbLf & IdText
-                End If
-            End If
-        End If
+        Key = 比較用項目名(ValText(Data(R, C_NAME)))
+        If Key <> "" Then ExistDict(Key) = True
     Next R
+
+    For R = 1 To UBound(Data, 1)
+
+        Head = "・" & (RESULT_FIRST_ROW + R - 1) & "行目："
+        Kind = ValText(Data(R, C_KIND))
+        OldName = ValText(Data(R, C_NAME))
+        NewName = ValText(Data(R, C_NEW_NAME))
+        NewCoord = ValText(Data(R, C_NEW_COORD))
+
+        Select Case Kind
+            Case ""
+            Case KIND_ADD
+                Key = 比較用項目名(NewName)
+                If Key = "" Then
+                    Msg = Msg & Head & "新転記先項目名が空欄" & vbCrLf
+                ElseIf ExistDict.Exists(Key) Then
+                    Msg = Msg & Head & "登録済みの項目名" & vbCrLf
+                ElseIf AddDict.Exists(Key) Then
+                    Msg = Msg & Head & "追加の項目名が重複" & vbCrLf
+                Else
+                    AddDict(Key) = True
+                End If
+                If Not 座標分解(NewCoord, CoordCol, CoordRow) Then Msg = Msg & Head & "新転記先座標が不正" & vbCrLf
+            Case KIND_CHANGE
+                If OldName = "" Then Msg = Msg & Head & "転記先項目名が空欄" & vbCrLf
+                If NewName = "" Then Msg = Msg & Head & "新転記先項目名が空欄" & vbCrLf
+                If NewCoord <> "" Then
+                    If Not 座標分解(NewCoord, CoordCol, CoordRow) Then Msg = Msg & Head & "新転記先座標が不正" & vbCrLf
+                End If
+            Case KIND_DELETE
+                If OldName = "" Then Msg = Msg & Head & "転記先項目名が空欄" & vbCrLf
+                DeleteList = DeleteList & Head & OldName & vbCrLf
+            Case Else
+                Msg = Msg & Head & "処理分類「" & Kind & "」は使えません" & vbCrLf
+        End Select
+
+        If Kind <> "" Then KindCount(Kind) = KindCount(Kind) + 1
+
+    Next R
+
+    入力チェック = Msg
 
 End Function
 
-' 値を文字列にする（エラー値は空）
-Private Function 値の文字(ByVal V As Variant) As String
+' プロジェクト・テンプレート・ロケーションの条件（Prefix は「m.」などの別名）
+Private Function 対象条件(ByVal PtList As String, ByVal PlList As String, ByVal Prefix As String) As String
 
-    If Not IsError(V) Then 値の文字 = Trim$(CStr(V))
+    対象条件 = "(" & Prefix & "project_id, " & Prefix & "template_id) in (" & PtList & ") " & _
+               "and (" & Prefix & "project_id, " & Prefix & "location_id) in (" & PlList & ")"
 
 End Function
 
-' 項目IDで新Excel調査票と照合し、A列・D～H列に書く
-Private Sub 新調査票照合(ByVal WS_Res As Worksheet, ByVal WS_New As Worksheet, _
-                         ByVal InfoDict As Object, ByVal HitCount As Long, _
-                         ByRef Cnt() As Long)
+' 実行前データ保存用の条件をためる（別名 m）
+Private Sub 保存条件追加(ByVal Where As Object, ByVal TableName As String, ByVal Cond As String)
 
-    Dim Dict As Object
-    Dim NewData As Variant
-    Dim ResData As Variant
-    Dim IdArr() As Variant
-    Dim OutArr() As Variant
-    Dim LastRow As Long
-    Dim R As Long
-    Dim Key As String
-    Dim NameKey As String
-    Dim RowV As Variant
-    Dim CoordRowNo As Long
-    Dim NewRow As Long
-    Dim Score As Long
-    Dim BestScore As Long
-    Dim SameName As Boolean
-    Dim SameCoord As Boolean
-    Dim FoundCount As Long
-    Dim FoundID As String
-    Dim J As Long
-
-    ' 項目ID → 行番号（カンマ区切り）
-    Set Dict = CreateObject("Scripting.Dictionary")
-    Dict.CompareMode = 0
-
-    LastRow = 最終行(WS_New)
-    NewData = WS_New.Range("A1:C" & LastRow).Value
-
-    For R = 1 To LastRow
-        If Not IsError(NewData(R, COL_ID)) Then
-            Key = 比較用項目名(CStr(NewData(R, COL_ID)))
-            If Key <> "" Then
-                If Dict.Exists(Key) Then
-                    Dict(Key) = Dict(Key) & "," & R
-                Else
-                    Dict.Add Key, CStr(R)
-                End If
-            End If
-        End If
-    Next R
-
-    ' 照合
-    ResData = WS_Res.Range("B" & RESULT_FIRST_ROW & ":C" & (RESULT_FIRST_ROW + HitCount - 1)).Value
-    ReDim IdArr(1 To HitCount, 1 To 1)
-    ReDim OutArr(1 To HitCount, 1 To 5)
-
-    For R = 1 To HitCount
-
-        IdArr(R, 1) = ""
-        OutArr(R, 2) = ""
-        OutArr(R, 3) = ""
-        OutArr(R, 4) = ""
-        OutArr(R, 5) = ""
-
-        J = 6
-        NameKey = ""
-        If Not IsError(ResData(R, 1)) Then NameKey = 比較用項目名(CStr(ResData(R, 1)))
-        If NameKey <> "" Then
-            If InfoDict.Exists(NameKey) Then
-                If InStr(1, InfoDict(NameKey), vbLf, vbBinaryCompare) > 0 Then
-                    J = 7
-                    FoundCount = 0
-                    For Each RowV In Split(InfoDict(NameKey), vbLf)
-                        If Dict.Exists(比較用項目名(CStr(RowV))) Then
-                            FoundCount = FoundCount + 1
-                            FoundID = CStr(RowV)
-                        End If
-                    Next RowV
-                    If FoundCount = 1 Then
-                        IdArr(R, 1) = FoundID
-                        J = 5
-                    End If
-                Else
-                    IdArr(R, 1) = InfoDict(NameKey)
-                    J = 5
-                End If
-            End If
-        End If
-
-        If J = 5 Then
-            Key = 比較用項目名(CStr(IdArr(R, 1)))
-            If Dict.Exists(Key) Then
-
-                CoordRowNo = 0
-                If Not IsError(ResData(R, 2)) Then CoordRowNo = 座標行番号(CStr(ResData(R, 2)))
-
-                ' 同じ項目IDが複数行なら、いちばん一致する行を使う
-                BestScore = -1
-                For Each RowV In Split(Dict(Key), ",")
-                    Score = 0
-                    If 比較用項目名(CStr(NewData(CLng(RowV), COL_NAME))) = NameKey Then Score = Score + 1
-                    If CLng(RowV) = CoordRowNo Then Score = Score + 1
-                    If Score > BestScore Then
-                        BestScore = Score
-                        NewRow = CLng(RowV)
-                    End If
-                Next RowV
-
-                SameName = (比較用項目名(CStr(NewData(NewRow, COL_NAME))) = NameKey)
-                SameCoord = (NewRow = CoordRowNo)
-
-                If SameName And SameCoord Then
-                    J = 1
-                ElseIf SameName Then
-                    J = 2
-                ElseIf SameCoord Then
-                    J = 3
-                Else
-                    J = 4
-                End If
-
-                OutArr(R, 3) = Trim$(CStr(NewData(NewRow, COL_ID)))
-                If J <> 1 Then
-                    OutArr(R, 2) = KIND_CHANGE
-                    OutArr(R, 4) = Trim$(CStr(NewData(NewRow, COL_NAME)))
-                    OutArr(R, 5) = NEW_COORD_COL & NewRow
-                End If
-            Else
-                OutArr(R, 2) = KIND_DELETE
-            End If
-        End If
-
-        OutArr(R, 1) = JudgeText(J)
-        Cnt(J) = Cnt(J) + 1
-
-    Next R
-
-    With WS_Res.Range("A" & RESULT_FIRST_ROW & ":A" & (RESULT_FIRST_ROW + HitCount - 1))
-        .NumberFormat = 項目ID数値化(IdArr, 1)
-        .Value = IdArr
-    End With
-    WS_Res.Range("F" & RESULT_FIRST_ROW & ":F" & (RESULT_FIRST_ROW + HitCount - 1)).NumberFormat = 項目ID数値化(OutArr, 3)
-    WS_Res.Range("G" & RESULT_FIRST_ROW & ":H" & (RESULT_FIRST_ROW + HitCount - 1)).NumberFormat = "@"
-    WS_Res.Range("D" & RESULT_FIRST_ROW & ":H" & (RESULT_FIRST_ROW + HitCount - 1)).Value = OutArr
-
-    Set Dict = Nothing
+    If Where.Exists(TableName) Then
+        Where(TableName) = Where(TableName) & " or (" & Cond & ")"
+    Else
+        Where.Add TableName, "(" & Cond & ")"
+    End If
 
 End Sub
 
-' 項目IDを数値に変え、表示形式を返す（数字だけでなければ文字列のまま）
-Private Function 項目ID数値化(ByRef Arr() As Variant, ByVal ColNo As Long) As String
+' 変更：転記先項目 → タグ
+Private Function 変更SQL(ByVal PtList As String, ByVal PlList As String, ByVal OldName As String, _
+                         ByVal NewName As String, ByVal NewCoord As String, ByVal FiscalYear As Long, _
+                         ByVal Where As Object) As String
 
-    Dim R As Long
+    Dim Cond As String
     Dim S As String
 
-    項目ID数値化 = "@"
+    Cond = 対象条件(PtList, PlList, "")
 
-    For R = LBound(Arr, 1) To UBound(Arr, 1)
-        S = 値の文字(Arr(R, ColNo))
-        If S Like "*[!0-9]*" Or Len(S) > 15 Or S Like "0?*" Then Exit Function
-    Next R
+    S = "update " & TBL_POSTING & " set item_name = " & Q(NewName)
+    If NewCoord <> "" Then S = S & ", output_coordinate = " & 月別座標CASE(FiscalYear, NewCoord)
+    S = S & " where " & Cond & " and item_name = " & Q(OldName) & ";"
+    保存条件追加 Where, TBL_POSTING, 対象条件(PtList, PlList, "m.") & " and m.item_name = " & Q(OldName)
 
-    For R = LBound(Arr, 1) To UBound(Arr, 1)
-        S = 値の文字(Arr(R, ColNo))
-        If S <> "" Then Arr(R, ColNo) = CDbl(S)
-    Next R
+    If NewName <> OldName Then
+        S = S & vbLf & "update " & TBL_TAG & " set tag_name = " & Q(NewName) & _
+            " where " & Cond & " and tag_name = " & Q(OldName) & ";"
+        保存条件追加 Where, TBL_TAG, 対象条件(PtList, PlList, "m.") & " and m.tag_name = " & Q(OldName)
+    End If
 
-    項目ID数値化 = "0"
+    変更SQL = S
 
 End Function
 
-' 一次判定の文言
-Private Function JudgeText(ByVal No As Long) As String
+' 削除：マッピング → プロンプト → タグ → 転記先項目
+Private Function 削除SQL(ByVal PtList As String, ByVal PlList As String, ByVal OldName As String, _
+                         ByVal Where As Object) As String
 
-    Select Case No
-        Case 1: JudgeText = MSG_NO_CHANGE
-        Case 2: JudgeText = MSG_COORD_CHANGE
-        Case 3: JudgeText = MSG_NAME_CHANGE
-        Case 4: JudgeText = MSG_BOTH_CHANGE
-        Case 5: JudgeText = MSG_DELETE
-        Case 6: JudgeText = MSG_NO_ID
-        Case 7: JudgeText = MSG_MULTI_ID
+    Dim Cond As String
+    Dim MapCond As String
+    Dim PromptCond As String
+    Dim TagCond As String
+    Dim PostCond As String
+
+    Cond = 対象条件(PtList, PlList, "m.")
+
+    MapCond = Cond & " and exists (select 1 from " & TBL_POSTING & " p where " & _
+              対象条件(PtList, PlList, "p.") & " and p.item_name = " & Q(OldName) & _
+              " and p.output_item_id in (" & MAPPING_OUTPUT_COLS & "))"
+    ' プロンプトの location_id は空欄のため、ロケーションはタグ側で絞る
+    PromptCond = "(m.project_id, m.template_id) in (" & PtList & ") and m.tag_id in (select t.tag_id from " & _
+                 TBL_TAG & " t where " & 対象条件(PtList, PlList, "t.") & " and t.tag_name = " & Q(OldName) & ")"
+    TagCond = Cond & " and m.tag_name = " & Q(OldName)
+    PostCond = Cond & " and m.item_name = " & Q(OldName)
+
+    保存条件追加 Where, TBL_MAPPING, MapCond
+    保存条件追加 Where, TBL_PROMPT, PromptCond
+    保存条件追加 Where, TBL_TAG, TagCond
+    保存条件追加 Where, TBL_POSTING, PostCond
+
+    削除SQL = "delete from " & TBL_MAPPING & " m where " & MapCond & ";" & vbLf & _
+              "delete from " & TBL_PROMPT & " m where " & PromptCond & ";" & vbLf & _
+              "delete from " & TBL_TAG & " m where " & TagCond & ";" & vbLf & _
+              "delete from " & TBL_POSTING & " m where " & PostCond & ";"
+
+End Function
+
+' 追加：転記先項目（12か月分） → タグ（pdf・xlsx） → プロンプト（タグと1対1）
+Private Function 追加SQL(ByVal PtList As String, ByVal PlList As String, ByVal PtnList As String, _
+                         ByVal NewName As String, ByVal NewCoord As String, ByVal FiscalYear As Long, _
+                         ByVal GroupCount As Long, ByRef Ids() As IdInfo) As String
+
+    Dim Cond As String
+    Dim TagFrom As String
+    Dim TagTo As String
+    Dim S As String
+
+    Cond = 対象条件(PtList, PlList, "")
+
+    ' 既存レコードの1件目から、項目名・年月・座標以外をコピーする
+    S = "insert into " & TBL_POSTING & " (project_id, template_id, location_id, output_file_no, " & _
+        "output_determination_flg, output_display_name, output_file_name, output_file_path, domestic_foreign, " & _
+        "output_item_id, item_name, years, output_coordinate) " & _
+        "select s.project_id, s.template_id, s.location_id, s.output_file_no, " & _
+        "s.output_determination_flg, s.output_display_name, s.output_file_name, s.output_file_path, s.domestic_foreign, " & _
+        採番式(Ids(1), "s.project_id, s.template_id, s.location_id, v.ym") & ", " & Q(NewName) & ", v.ym, v.coord " & _
+        "from (select distinct on (project_id, template_id, location_id) * from " & TBL_POSTING & _
+        " where " & Cond & " order by project_id, template_id, location_id, output_item_id) s " & _
+        "cross join (values " & 月別座標一覧(FiscalYear, NewCoord) & ") as v(ym, coord);"
+
+    S = S & vbLf & "insert into " & TBL_TAG & " (project_id, template_id, location_id, business_category, " & _
+        "file_extension, tag_id, tag_name, color_code) " & _
+        "select s.project_id, s.template_id, s.location_id, t.template_name, e.ext, " & _
+        採番式(Ids(2), "s.project_id, s.template_id, s.location_id, e.ext") & ", " & Q(NewName) & ", " & Q(TAG_COLOR) & " " & _
+        "from (select distinct project_id, template_id, location_id from " & TBL_POSTING & " where " & Cond & ") s " & _
+        "inner join (values " & PtnList & ") as t(project_id, template_id, template_name) " & _
+        "on s.project_id = t.project_id and s.template_id = t.template_id " & _
+        "cross join (values ('pdf'), ('xlsx')) as e(ext);"
+
+    TagFrom = ID作成(Ids(2), 1)
+    TagTo = ID作成(Ids(2), CLng(GroupCount) * 2)
+    S = S & vbLf & "insert into " & TBL_PROMPT & " (project_id, template_id, location_id, business_category, " & _
+        "tag_id, file_extension, prompt_id, prompt_content) " & _
+        "select project_id, template_id, '', business_category, tag_id, file_extension, " & _
+        採番式(Ids(3), "tag_id") & ", '' " & _
+        "from " & TBL_TAG & " where " & Cond & " and tag_name = " & Q(NewName) & _
+        " and tag_id between " & Q(TagFrom) & " and " & Q(TagTo) & ";"
+
+    ' 次の追加行のために番号を進める
+    Ids(1).Number = Ids(1).Number + CDec(GroupCount) * 12
+    Ids(2).Number = Ids(2).Number + CDec(GroupCount) * 2
+    Ids(3).Number = Ids(3).Number + CDec(GroupCount) * 2
+
+    追加SQL = S
+
+End Function
+
+' 最大ID＋1 から順に振るSQL式
+Private Function 採番式(ByRef Id As IdInfo, ByVal OrderCols As String) As String
+
+    採番式 = Q(Id.Prefix) & " || lpad(cast(" & CStr(Id.Number) & " + row_number() over (order by " & _
+             OrderCols & ") as varchar), " & Id.Digits & ", '0')"
+
+End Function
+
+' IDを文字・桁数・数値に分ける（例：OU0000000123）
+Private Function ID分解(ByVal IdText As String, ByRef Id As IdInfo) As Boolean
+
+    Dim i As Long
+    Dim NumPart As String
+
+    For i = Len(IdText) To 1 Step -1
+        If Not Mid$(IdText, i, 1) Like "#" Then Exit For
+        NumPart = Mid$(IdText, i, 1) & NumPart
+    Next i
+    If NumPart = "" Or Len(NumPart) > 20 Then Exit Function
+
+    Id.Prefix = Left$(IdText, Len(IdText) - Len(NumPart))
+    Id.Digits = Len(NumPart)
+    Id.Number = CDec(NumPart)
+    ID分解 = (Id.Prefix <> "")
+
+End Function
+
+' 最大IDに AddNum を足したIDを作る
+Private Function ID作成(ByRef Id As IdInfo, ByVal AddNum As Long) As String
+
+    Dim S As String
+
+    S = CStr(Id.Number + AddNum)
+    If Len(S) < Id.Digits Then S = String$(Id.Digits - Len(S), "0") & S
+    ID作成 = Id.Prefix & S
+
+End Function
+
+' DBのIDの最大値（80ボタンと同じ取り方）
+Private Function 最大ID(ByVal Conn As Object, ByVal FieldName As String, ByVal TableName As String, _
+                        ByVal Prefix As String, ByVal ZeroID As String) As String
+
+    Dim Rs As Object
+
+    Set Rs = Conn.Execute("select max(" & FieldName & ") as max_id from " & TableName & _
+                          " where " & FieldName & " like '" & Prefix & "%'")
+    最大ID = Trim$(Rs.Fields("max_id").Value & "")
+    Rs.Close
+    If 最大ID = "" Then 最大ID = ZeroID
+
+End Function
+
+' SQL文の対象テーブル
+Private Function 対象テーブル(ByVal SQL As String) As String
+
+    Dim W As Variant
+
+    W = Split(SQL, " ", 4)
+    If W(0) = "update" Then 対象テーブル = W(1) Else 対象テーブル = W(2)
+
+End Function
+
+' メッセージ用のテーブル名
+Private Function テーブル名(ByVal TableName As String) As String
+
+    Select Case TableName
+        Case TBL_POSTING: テーブル名 = "転記先項目"
+        Case TBL_TAG:     テーブル名 = "タグ"
+        Case TBL_PROMPT:  テーブル名 = "プロンプト"
+        Case TBL_MAPPING: テーブル名 = "マッピング"
     End Select
 
 End Function
 
-' 一次判定で行に色を付ける
-Private Sub 一次判定色付け(ByVal WS_Res As Worksheet, ByVal HitCount As Long)
+' 件数の表示（例：転記先項目12、タグ2）
+Private Function 件数表示(ByVal Cnt As Object, ByVal Kind As String, ByVal Tables As Variant) As String
 
-    Dim RowNo As Long
-    Dim Judge As String
+    Dim T As Variant
+    Dim S As String
 
-    For RowNo = RESULT_FIRST_ROW To RESULT_FIRST_ROW + HitCount - 1
-
-        Judge = CellText(WS_Res.Range("D" & RowNo))
-
-        With WS_Res.Range("A" & RowNo & ":" & TABLE_LAST_COL & RowNo)
-            Select Case Left$(Judge, 4)
-                Case "更新不要"
-                    .Interior.Color = COLOR_NO_CHANGE_BACK
-                    .Font.Color = COLOR_NO_CHANGE_FONT
-                Case "更新必要"
-                    .Interior.Color = COLOR_CHANGE_BACK
-                Case "削除対象", "確認必要"
-                    .Interior.Color = COLOR_NOT_FOUND_BACK
-            End Select
-        End With
-
-        If Judge = MSG_NAME_CHANGE Or Judge = MSG_BOTH_CHANGE Then
-            赤太字 WS_Res.Range("B" & RowNo & ",G" & RowNo)
-        End If
-        If Judge = MSG_COORD_CHANGE Or Judge = MSG_BOTH_CHANGE Then
-            赤太字 WS_Res.Range("C" & RowNo & ",H" & RowNo)
-        End If
-
-    Next RowNo
-
-End Sub
-
-Private Sub 赤太字(ByVal Rng As Range)
-
-    Rng.Font.Color = vbRed
-    Rng.Font.Bold = True
-
-End Sub
-
-' 比較用に全角半角・似た記号を揃え、空白・改行を除く
-Private Function 比較用項目名(ByVal S As String) As String
-
-    S = StrConv(S, vbNarrow)
-
-    S = Replace(S, ChrW(&H2212), "-")
-    S = Replace(S, ChrW(&H2010), "-")
-    S = Replace(S, ChrW(&H2015), "-")
-    S = Replace(S, ChrW(&H301C), "~")
-
-    S = Replace(S, " ", "")
-    S = Replace(S, ChrW(&H3000), "")
-    S = Replace(S, ChrW(&HA0), "")
-    S = Replace(S, vbTab, "")
-    S = Replace(S, vbCr, "")
-    S = Replace(S, vbLf, "")
-
-    比較用項目名 = S
+    For Each T In Tables
+        If S <> "" Then S = S & "、"
+        S = S & テーブル名(CStr(T)) & CLng(Cnt(Kind & T))
+    Next T
+    件数表示 = S
 
 End Function
 
-' 座標の行番号（例：C15 → 15。無ければ 0）
-Private Function 座標行番号(ByVal Coord As String) As Long
+' 長い一覧を短くする
+Private Function 一覧短縮(ByVal ListText As String) As String
 
-    Dim S As String
+    Dim Lines As Variant
     Dim i As Long
-    Dim Digits As String
-
-    S = Trim$(StrConv(Coord, vbNarrow))
-
-    If InStr(S, "!") > 0 Then S = Mid$(S, InStrRev(S, "!") + 1)
-    If InStr(S, ":") > 0 Then S = Left$(S, InStr(S, ":") - 1)
-
-    For i = Len(S) To 1 Step -1
-        If Mid$(S, i, 1) Like "#" Then
-            Digits = Mid$(S, i, 1) & Digits
-        Else
-            Exit For
-        End If
-    Next i
-
-    If Digits = "" Or Len(Digits) > 7 Then
-        座標行番号 = 0
-    Else
-        座標行番号 = CLng(Digits)
-    End If
-
-End Function
-
-' 無いシートの一覧（すべてあれば空）
-Private Function シート不足一覧(ByVal Names As Variant) As String
-
-    Dim N As Variant
-    Dim SH As Worksheet
-    Dim Found As Boolean
     Dim S As String
 
-    For Each N In Names
-        Found = False
-        For Each SH In ThisWorkbook.Worksheets
-            If StrComp(SH.Name, CStr(N), vbTextCompare) = 0 Then
-                Found = True
-                Exit For
-            End If
-        Next SH
-        If Not Found Then S = S & "・" & CStr(N) & vbCrLf
-    Next N
+    Lines = Split(ListText, vbCrLf)
+    If UBound(Lines) <= MAX_LIST_LINES Then
+        一覧短縮 = ListText
+        Exit Function
+    End If
 
-    シート不足一覧 = S
+    For i = 0 To MAX_LIST_LINES - 1
+        S = S & Lines(i) & vbCrLf
+    Next i
+    一覧短縮 = S & "ほか" & (UBound(Lines) - MAX_LIST_LINES) & "件"
 
 End Function
 
-' 新Excel調査票ファイルを読み、「新Excel調査票」シートに書く（戻り値：エラー内容。成功なら空）
-'   行の位置は元のファイルと同じ（転記先座標に使うため）
-Private Function 新調査票取込(ByVal TemplateName As String, ByVal HalfName As String, _
-                               ByRef NgRows As String) As String
+' e-Info項目ID シート（無ければ Nothing）
+Private Function 項目IDシート() As Worksheet
 
-    Dim Folder As String
-    Dim F As String
-    Dim FileName As String
-    Dim FileList As String
-    Dim FileCount As Long
-    Dim CheckName As String
-    Dim WB As Workbook
-    Dim OpenWB As Workbook
-    Dim WS_Src As Worksheet
-    Dim WS_Dst As Worksheet
-    Dim WS_Act As Object
     Dim SH As Worksheet
-    Dim LastRow As Long
-    Dim R As Long
-    Dim Formulas As Variant
-    Dim OutArr() As Variant
-    Dim NameText As String
-    Dim IDText As String
-    Dim ItemCount As Long
-    Dim Msg As String
 
-    On Error GoTo IMPORT_ERR
-
-    If ThisWorkbook.Path = "" Or LCase$(Left$(ThisWorkbook.Path, 4)) = "http" Then
-        新調査票取込 = "このブックをPCのフォルダに保存してください。"
-        Exit Function
-    End If
-
-    Folder = ThisWorkbook.Path & "\" & NEW_FOLDER & "\"
-    If Dir(ThisWorkbook.Path & "\" & NEW_FOLDER, vbDirectory) = "" Then
-        新調査票取込 = "「" & NEW_FOLDER & "」フォルダがありません。"
-        Exit Function
-    End If
-
-    ' ファイル名にテンプレート名と上期下期を含むもの
-    F = Dir(Folder & "*.xls*")
-    Do While F <> ""
-        If Left$(F, 2) <> "~$" Then
-            CheckName = 比較用項目名(F)
-            If InStr(1, CheckName, 比較用項目名(TemplateName), vbTextCompare) > 0 And _
-               InStr(1, CheckName, 比較用項目名(HalfName), vbTextCompare) > 0 Then
-                FileCount = FileCount + 1
-                FileName = F
-                FileList = FileList & vbCrLf & "・" & F
-            End If
-        End If
-        F = Dir()
-    Loop
-
-    If FileCount = 0 Then
-        新調査票取込 = "新Excel調査票（" & TemplateName & "・" & HalfName & "）が見つかりません。"
-        Exit Function
-    End If
-    If FileCount > 1 Then
-        新調査票取込 = "新Excel調査票が複数あります。1つにしてください。" & FileList
-        Exit Function
-    End If
-
-    For Each OpenWB In Application.Workbooks
-        If StrComp(OpenWB.Name, FileName, vbTextCompare) = 0 Then
-            新調査票取込 = "「" & FileName & "」を閉じてください。"
+    For Each SH In ThisWorkbook.Worksheets
+        If StrComp(比較用項目名(SH.Name), 比較用項目名(SHEET_INFO), vbTextCompare) = 0 Then
+            Set 項目IDシート = SH
             Exit Function
         End If
-    Next OpenWB
-
-    Set WS_Act = ThisWorkbook.ActiveSheet
-    Application.EnableEvents = False
-    Set WB = Workbooks.Open(FileName:=Folder & FileName, UpdateLinks:=0, ReadOnly:=True, AddToMru:=False)
-
-    ' 表示されている1シート目を読む
-    For Each SH In WB.Worksheets
-        If SH.Visible = xlSheetVisible Then
-            Set WS_Src = SH
-            Exit For
-        End If
     Next SH
-    If WS_Src Is Nothing Then
-        Msg = "「" & FileName & "」に表示シートがありません。"
-        GoTo IMPORT_END
-    End If
 
-    LastRow = 最終行(WS_Src)
-    Formulas = WS_Src.Range("A1:A" & (LastRow + 1)).Formula
-    ReDim OutArr(1 To LastRow, 1 To 3)
+End Function
 
-    For R = 1 To LastRow
-        OutArr(R, COL_TEMPLATE) = ""
-        OutArr(R, COL_NAME) = ""
-        OutArr(R, COL_ID) = ""
+' e-Info項目ID シートの行を、テンプレート名と項目IDで削除・追加する
+Private Sub 項目IDシート更新(ByVal WS As Worksheet, ByVal Data As Variant, ByVal TemplateName As String, _
+                             ByRef AddCount As Long, ByRef DelCount As Long, ByRef SkipRows As String)
 
-        If 切替式か(CStr(Formulas(R, 1))) Then
-            NameText = 切替式の値(WS_Src, CStr(Formulas(R, 1)), True)
-            IDText = 切替式の値(WS_Src, CStr(Formulas(R, 1)), False)
-            If NameText <> "" Or IDText <> "" Then OutArr(R, COL_TEMPLATE) = TemplateName
-            OutArr(R, COL_NAME) = NameText
-            OutArr(R, COL_ID) = IDText
+    Dim DelIds As Object
+    Dim HasIds As Object
+    Dim AddRows As Collection
+    Dim InfoData As Variant
+    Dim LastRow As Long
+    Dim R As Long
+    Dim V As Variant
+    Dim Key As String
 
-            If NameText <> "" And IDText <> "" Then
-                ItemCount = ItemCount + 1
-            ElseIf NameText <> "" Or IDText <> "" Or Len(CStr(Formulas(R, 1))) > 240 Then
-                If Len(NgRows) > 100 Then
-                    If Right$(NgRows, 1) <> "…" Then NgRows = NgRows & "…"
+    Set DelIds = CreateObject("Scripting.Dictionary")
+    Set HasIds = CreateObject("Scripting.Dictionary")
+    Set AddRows = New Collection
+
+    For R = 1 To UBound(Data, 1)
+        Select Case ValText(Data(R, C_KIND))
+            Case KIND_DELETE
+                Key = 比較用項目名(ValText(Data(R, C_ID)))
+                If Key <> "" Then DelIds(Key) = True
+            Case KIND_ADD
+                Key = 比較用項目名(ValText(Data(R, C_NEW_ID)))
+                If Key <> "" Then AddRows.Add R
+            Case Else
+                Key = "-"
+        End Select
+        If Key = "" Then SkipRows = SkipRows & IIf(SkipRows = "", "", ", ") & (RESULT_FIRST_ROW + R - 1) & "行目"
+    Next R
+    If DelIds.Count = 0 And AddRows.Count = 0 Then Exit Sub
+
+    Application.ScreenUpdating = False
+    If WS.FilterMode Then WS.ShowAllData
+
+    LastRow = 最終行(WS)
+    InfoData = WS.Range(WS.Cells(1, 1), WS.Cells(LastRow, INFO_ID)).Value
+    For R = LastRow To 1 Step -1
+        If 比較用項目名(ValText(InfoData(R, INFO_TEMPLATE))) = 比較用項目名(TemplateName) Then
+            Key = 比較用項目名(ValText(InfoData(R, INFO_ID)))
+            If Key <> "" Then
+                If DelIds.Exists(Key) Then
+                    WS.Rows(R).Delete
+                    DelCount = DelCount + 1
                 Else
-                    If NgRows <> "" Then NgRows = NgRows & ", "
-                    NgRows = NgRows & R
+                    HasIds(Key & vbLf & 比較用項目名(ValText(InfoData(R, INFO_NAME)))) = True
                 End If
             End If
-        ElseIf Not IsError(WS_Src.Cells(R, 1).Value) Then
-            OutArr(R, COL_NAME) = CStr(WS_Src.Cells(R, 1).Value)
         End If
     Next R
 
-    If ItemCount = 0 Then
-        Msg = "「" & FileName & "」の1シート目 A列から項目を取得できません。"
-        GoTo IMPORT_END
-    End If
-
-    For Each SH In ThisWorkbook.Worksheets
-        If SH.Name = SHEET_NEW Then
-            Set WS_Dst = SH
-            Exit For
+    ' A～C列の最終行の下に追加（同じ行があれば追加しない）
+    LastRow = 最終行(WS)
+    Do While LastRow > 0
+        If ValText(WS.Cells(LastRow, INFO_TEMPLATE).Value) & ValText(WS.Cells(LastRow, INFO_NAME).Value) & _
+           ValText(WS.Cells(LastRow, INFO_ID).Value) <> "" Then Exit Do
+        LastRow = LastRow - 1
+    Loop
+    For Each V In AddRows
+        R = CLng(V)
+        Key = 比較用項目名(ValText(Data(R, C_NEW_ID))) & vbLf & 比較用項目名(ValText(Data(R, C_NEW_NAME)))
+        If Not HasIds.Exists(Key) Then
+            HasIds(Key) = True
+            LastRow = LastRow + 1
+            WS.Cells(LastRow, INFO_TEMPLATE).Value = TemplateName
+            WS.Cells(LastRow, INFO_NAME).NumberFormat = "@"
+            WS.Cells(LastRow, INFO_NAME).Value = ValText(Data(R, C_NEW_NAME))
+            WS.Cells(LastRow, INFO_ID).NumberFormat = IIf(VarType(Data(R, C_NEW_ID)) = vbString, "@", "0")
+            WS.Cells(LastRow, INFO_ID).Value = Data(R, C_NEW_ID)
+            AddCount = AddCount + 1
         End If
-    Next SH
-    If WS_Dst Is Nothing Then
-        Set WS_Dst = ThisWorkbook.Worksheets.Add(After:=ThisWorkbook.Worksheets(SHEET_RESULT))
-        WS_Dst.Name = SHEET_NEW
-    End If
+    Next V
 
-    If WS_Dst.FilterMode Then WS_Dst.ShowAllData
-    With WS_Dst.Columns("A:C")
-        .UnMerge
-        .ClearContents
-        .NumberFormat = "@"
-    End With
-    WS_Dst.Columns(COL_ID).NumberFormat = 項目ID数値化(OutArr, COL_ID)
-    WS_Dst.Range("A1").Resize(LastRow, 3).Value = OutArr
+End Sub
 
-IMPORT_END:
-    On Error Resume Next
-    If Not WB Is Nothing Then WB.Close SaveChanges:=False
-    If Not WS_Act Is Nothing Then
-        ThisWorkbook.Activate
-        WS_Act.Activate
-    End If
-    Application.EnableEvents = True
+' シートの値を xlsx に保存する
+Private Sub シート保存(ByVal WS As Worksheet, ByVal FilePath As String)
+
+    Dim WB As Workbook
+
     Application.ScreenUpdating = False
-    新調査票取込 = Msg
-    Exit Function
+    Application.DisplayAlerts = False
+    Set WB = Workbooks.Add(xlWBATWorksheet)
+    WB.Worksheets(1).Cells.NumberFormat = "@"
+    WB.Worksheets(1).Range(WS.UsedRange.Address).Value = WS.UsedRange.Value
+    WB.SaveAs FileName:=FilePath, FileFormat:=51
+    WB.Close SaveChanges:=False
+    Application.DisplayAlerts = True
 
-IMPORT_ERR:
-    Msg = "新Excel調査票を読み込めません。" & vbCrLf & Err.Number & " " & Err.Description
-    Resume IMPORT_END
+End Sub
 
-End Function
-
-' =IF(コントロール!B2=TRUE,項目名,項目ID) の形の式か
-Private Function 切替式か(ByVal FormulaText As String) As Boolean
-
-    Dim P As Long
-
-    If UCase$(Left$(FormulaText, 4)) <> "=IF(" Then Exit Function
-
-    P = InStr(5, FormulaText, ",")
-    If P = 0 Then Exit Function
-
-    切替式か = (InStr(1, Mid$(FormulaText, 5, P - 5), NEW_CONTROL_SHEET) > 0)
-
-End Function
-
-' 切替式から項目名（ShowName=True）・項目ID（False）を求める
-Private Function 切替式の値(ByVal WS As Worksheet, ByVal FormulaText As String, _
-                            ByVal ShowName As Boolean) As String
-
-    Dim V As Variant
-    Dim P As Long
-
-    P = InStr(5, FormulaText, ",")
-    V = WS.Evaluate("=IF(" & IIf(ShowName, "TRUE", "FALSE") & Mid$(FormulaText, P))
-
-    If IsError(V) Or IsArray(V) Then Exit Function
-    切替式の値 = Trim$(CStr(V))
-
-End Function
-
-' SQLの結果をシートに書く
-Private Sub 出力SQL結果( _
+' 抽出結果を xlsx に保存する（0件なら作らない）
+Private Function 抽出保存( _
     ByVal Conn As Object, _
-    ByVal SQL As String, _
-    ByVal SheetName As String)
+    ByVal TableName As String, _
+    ByVal SelectSQL As String, _
+    ByVal BackupDir As String, _
+    ByVal Stamp As String) As String
 
     Dim Rs As Object
-    Dim WS As Worksheet
-    Dim i As Long
+    Dim WB As Workbook
+    Dim WS_Out As Worksheet
+    Dim F As Long
+    Dim RowCount As Long
+    Dim FileName As String
+    Dim ErrNo As Long
+    Dim ErrDesc As String
 
-    Set WS = ThisWorkbook.Worksheets(SheetName)
+    On Error GoTo SAVE_ERR
 
-    シートクリア WS
+    Set Rs = Conn.Execute(SelectSQL)
 
-    Set Rs = Conn.Execute(SQL)
+    If Rs.EOF Then
 
-    For i = 0 To Rs.Fields.Count - 1
-        WS.Cells(1, i + 1).Value = Rs.Fields(i).Name
-    Next i
+        抽出保存 = "・" & TableName & "：0件（ファイルなし）" & vbCrLf
 
-    If Not Rs.EOF Then
-        WS.Range("A2").CopyFromRecordset Rs
+    Else
+
+        Application.ScreenUpdating = False
+        Application.DisplayAlerts = False
+
+        Set WB = Workbooks.Add(xlWBATWorksheet)
+        Set WS_Out = WB.Worksheets(1)
+        WS_Out.Name = Left$(TableName, 31)
+
+        For F = 0 To Rs.Fields.Count - 1
+            WS_Out.Cells(1, F + 1).Value = Rs.Fields(F).Name
+        Next F
+
+        WS_Out.Range(WS_Out.Cells(2, 1), WS_Out.Cells(WS_Out.Rows.Count, Rs.Fields.Count)).NumberFormat = "@"
+
+        RowCount = WS_Out.Range("A2").CopyFromRecordset(Rs)
+
+        With WS_Out.Range(WS_Out.Cells(1, 1), WS_Out.Cells(1, Rs.Fields.Count))
+            .Font.Bold = True
+            .Interior.Color = RGB(&H9B, &HC2, &HE6)
+        End With
+
+        WS_Out.Cells.EntireColumn.AutoFit
+        WS_Out.Range("A1").AutoFilter
+
+        FileName = TableName & "_BackupData_" & Stamp & ".xlsx"
+
+        WB.SaveAs FileName:=BackupDir & "\" & FileName, FileFormat:=51
+        WB.Close SaveChanges:=False
+        Set WB = Nothing
+
+        Application.DisplayAlerts = True
+        Application.ScreenUpdating = True
+
+        抽出保存 = "・" & FileName & "（" & RowCount & "件）" & vbCrLf
+
     End If
 
     Rs.Close
-
     Set Rs = Nothing
-    Set WS = Nothing
 
-End Sub
+    Exit Function
 
-' 91_ProjectM に list_key・half 列を追加して並べ替える
-Private Sub ProjectListKey追加(WS As Worksheet)
+SAVE_ERR:
 
-    Dim LastCol As Long
-    Dim LastRow As Long
-    Dim ColPID As Long
-    Dim ColName As Long
-    Dim ColYears As Long
-    Dim KeyCol As Long
-    Dim C As Long
-    Dim R As Long
-    Dim H As String
-    Dim PID As Variant
-    Dim PName As Variant
-    Dim V As Variant
-    Dim YYYY As String
-    Dim Half As String
-    Dim Data As Variant
-    Dim OutArr() As Variant
+    ErrNo = Err.Number
+    ErrDesc = Err.Description
 
-    LastCol = WS.Cells(1, WS.Columns.Count).End(xlToLeft).Column
+    On Error Resume Next
 
-    For C = 1 To LastCol
-        H = LCase$(Trim$(CStr(WS.Cells(1, C).Value)))
-        Select Case H
-            Case "project_id":   ColPID = C
-            Case "project_name": ColName = C
-            Case "years":        ColYears = C
-            Case "list_key":     KeyCol = C
-        End Select
-    Next C
-
-    If ColPID = 0 Or ColName = 0 Or ColYears = 0 Then
-        Err.Raise vbObjectError + 910, , _
-            "91_ProjectM に project_id・project_name・years の列が見つかりません。"
+    If Not WB Is Nothing Then WB.Close SaveChanges:=False
+    If Not Rs Is Nothing Then
+        If Rs.State <> 0 Then Rs.Close
     End If
 
-    If KeyCol = 0 Then KeyCol = LastCol + 1
+    Application.DisplayAlerts = True
+    Application.ScreenUpdating = True
 
-    WS.Cells(1, KeyCol).Value = "list_key"
-    WS.Cells(1, KeyCol + 1).Value = "half"
+    On Error GoTo 0
 
-    LastRow = WS.Cells(WS.Rows.Count, ColPID).End(xlUp).Row
-    If LastRow < 2 Then Exit Sub
+    Err.Raise ErrNo, "抽出保存", ErrDesc
 
-    Data = WS.Range(WS.Cells(2, 1), WS.Cells(LastRow, LastCol)).Value
+End Function
 
-    ReDim OutArr(1 To LastRow - 1, 1 To 2)
+' 「変更」の実行順を返す（A→B、B→C は B→C を先にする。入れ替えはエラー）
+Private Function 変更の実行順(ByVal Data As Variant, ByRef OrderText As String) As Collection
 
-    For R = 1 To LastRow - 1
+    Dim Result As Collection
+    Dim Remain As Object
+    Dim Done() As Boolean
+    Dim R As Long
+    Dim RestCount As Long
+    Dim Progress As Boolean
+    Dim OldName As String
+    Dim NewName As String
 
-        PID = Data(R, ColPID)
-        PName = Data(R, ColName)
-        V = Data(R, ColYears)
+    Set Result = New Collection
+    Set Remain = CreateObject("Scripting.Dictionary")
+    Remain.CompareMode = 0
+    ReDim Done(1 To UBound(Data, 1))
 
-        OutArr(R, 1) = ""
-        OutArr(R, 2) = ""
-
-        If IsError(PID) Or IsEmpty(PID) Then GoTo NEXT_R
-
-        YYYY = ""
-        If Not IsError(V) And Not IsEmpty(V) Then
-            If VarType(V) = vbDate Then
-                YYYY = CStr(Year(V))
-            Else
-                YYYY = Left$(Trim$(CStr(V)), 4)
-            End If
+    For R = 1 To UBound(Data, 1)
+        If ValText(Data(R, C_KIND)) = KIND_CHANGE Then
+            OldName = ValText(Data(R, C_NAME))
+            Remain(OldName) = Remain(OldName) + 1
+            RestCount = RestCount + 1
+        Else
+            Done(R) = True
         End If
-
-        Half = ""
-        If Not IsError(PName) Then
-            If InStr(1, CStr(PName), "上期", vbBinaryCompare) > 0 Then
-                Half = "上期"
-            ElseIf InStr(1, CStr(PName), "下期", vbBinaryCompare) > 0 Then
-                Half = "下期"
-            End If
-        End If
-
-        OutArr(R, 1) = YYYY & "|" & Half & "|" & Trim$(CStr(PID))
-        OutArr(R, 2) = Half
-
-NEXT_R:
     Next R
 
-    With WS.Range(WS.Cells(2, KeyCol), WS.Cells(LastRow, KeyCol + 1))
-        .NumberFormat = "@"
-        .Value = OutArr
-    End With
-
-    With WS.Sort
-        .SortFields.Clear
-        .SortFields.Add Key:=WS.Range(WS.Cells(2, KeyCol), WS.Cells(LastRow, KeyCol)), _
-                        SortOn:=xlSortOnValues, Order:=xlAscending, DataOption:=xlSortNormal
-        .SortFields.Add Key:=WS.Range(WS.Cells(2, ColYears), WS.Cells(LastRow, ColYears)), _
-                        SortOn:=xlSortOnValues, Order:=xlAscending, DataOption:=xlSortNormal
-        .SetRange WS.Range(WS.Cells(1, 1), WS.Cells(LastRow, KeyCol + 1))
-        .Header = xlYes
-        .MatchCase = False
-        .Orientation = xlTopToBottom
-        .Apply
-        .SortFields.Clear
-    End With
-
-End Sub
-
-' シートをクリア
-Private Sub シートクリア(WS As Worksheet)
-
-    If WS.AutoFilterMode Then
-        If WS.FilterMode Then WS.ShowAllData
-        WS.AutoFilterMode = False
-    End If
-
-    WS.Columns.Hidden = False
-    WS.Rows.Hidden = False
-
-    WS.Rows(1).ClearContents
-    WS.Rows(1).Interior.Pattern = xlNone
-
-    WS.Range(WS.Rows(2), WS.Rows(WS.Rows.Count)).ClearContents
-
-End Sub
-
-' 見出し・列幅・フィルターを設定し、内部用の列を隠す
-Private Sub シート仕上げ(WS As Worksheet)
-
-    Dim LastCol As Long
-    Dim LastRow As Long
-    Dim LastCell As Range
-    Dim C As Long
-    Dim H As String
-
-    LastCol = WS.Cells(1, WS.Columns.Count).End(xlToLeft).Column
-
-    If Trim(CStr(WS.Cells(1, LastCol).Value)) = "" Then Exit Sub
-
-    Set LastCell = WS.Cells.Find(What:="*", LookIn:=xlFormulas, _
-                                 SearchOrder:=xlByRows, SearchDirection:=xlPrevious)
-
-    If LastCell Is Nothing Then
-        LastRow = 1
-    Else
-        LastRow = LastCell.Row
-    End If
-
-    WS.Rows(1).Font.Bold = True
-    WS.Range(WS.Cells(1, 1), WS.Cells(1, LastCol)).Interior.Color = RGB(&H9B, &HC2, &HE6)
-
-    WS.Columns.AutoFit
-
-    WS.Range(WS.Cells(1, 1), WS.Cells(LastRow, LastCol)).AutoFilter
-
-    For C = 1 To LastCol
-        H = "|" & LCase$(Trim$(CStr(WS.Cells(1, C).Value))) & "|"
-        If InStr(HIDE_HEADERS, H) > 0 Then
-            WS.Columns(C).Hidden = True
-        End If
-    Next C
-
-End Sub
-
-' 91以降のシートを非表示
-Private Sub 参照シート非表示()
-
-    Dim SH As Worksheet
-
-    For Each SH In ThisWorkbook.Worksheets
-        If SH.Name Like "##_*" Then
-            If CLng(Left$(SH.Name, 2)) >= 91 Then
-                If SH.Visible = xlSheetVisible Then SH.Visible = xlSheetHidden
+    Do While RestCount > 0
+        Progress = False
+        For R = 1 To UBound(Data, 1)
+            If Not Done(R) Then
+                OldName = ValText(Data(R, C_NAME))
+                NewName = ValText(Data(R, C_NEW_NAME))
+                If NewName = OldName Or Not Remain.Exists(NewName) Then
+                    Result.Add R
+                    Done(R) = True
+                    RestCount = RestCount - 1
+                    Progress = True
+                    If Remain(OldName) = 1 Then
+                        Remain.Remove OldName
+                    Else
+                        Remain(OldName) = Remain(OldName) - 1
+                    End If
+                End If
             End If
-        End If
-    Next SH
+        Next R
+        If Not Progress Then Exit Do
+    Loop
 
-End Sub
+    If RestCount > 0 Then
+        For R = 1 To UBound(Data, 1)
+            If Not Done(R) Then
+                OrderText = OrderText & "・" & (RESULT_FIRST_ROW + R - 1) & "行目：項目名の入れ替えは不可 " & _
+                            ValText(Data(R, C_NAME)) & " → " & ValText(Data(R, C_NEW_NAME)) & vbCrLf
+            End If
+        Next R
+    End If
+
+    Set 変更の実行順 = Result
+
+End Function
 
 ' 93_TemplateID から template_id を引く
 Private Function テンプレートID取得(ByVal WS As Worksheet, ByVal ProjectID As String, _
@@ -1156,6 +997,41 @@ Private Function テンプレートID取得(ByVal WS As Worksheet, ByVal Project
             Exit Function
         End If
     Next R
+
+End Function
+
+' 92_LocationID から (project_id, location_id) の一覧を作る
+Private Function 事業所一覧(ByVal WS As Worksheet, ByVal ProjectID As String, _
+                           ByRef Count As Long) As String
+
+    Dim ColPID As Long
+    Dim ColLID As Long
+    Dim LastRow As Long
+    Dim R As Long
+    Dim LID As String
+    Dim S As String
+
+    Count = 0
+    ColPID = 見出し列(WS, "project_id")
+    ColLID = 見出し列(WS, "location_id")
+    If ColPID = 0 Or ColLID = 0 Then Exit Function
+
+    LastRow = 最終行(WS)
+
+    For R = 2 To LastRow
+        If CellText(WS.Cells(R, ColPID)) = ProjectID Then
+            LID = CellText(WS.Cells(R, ColLID))
+            If LID <> "" Then
+                If InStr(1, S, "(" & Q(ProjectID) & ", " & Q(LID) & ")", vbBinaryCompare) = 0 Then
+                    If S <> "" Then S = S & ", "
+                    S = S & "(" & Q(ProjectID) & ", " & Q(LID) & ")"
+                    Count = Count + 1
+                End If
+            End If
+        End If
+    Next R
+
+    事業所一覧 = S
 
 End Function
 
@@ -1201,6 +1077,142 @@ Private Function 対象プロジェクト一覧(ByVal WS As Worksheet, ByVal InY
 
 End Function
 
+' 12か月分の年月と座標（追加用）
+Private Function 月別座標一覧(ByVal FiscalYear As Long, ByVal StartCoord As String) As String
+
+    Dim Offsets As Variant
+    Dim StartCol As Long
+    Dim StartRow As Long
+    Dim i As Long
+    Dim Y As Long
+    Dim M As Long
+    Dim S As String
+
+    Offsets = Split(MONTH_COL_OFFSETS, ",")
+    If Not 座標分解(StartCoord, StartCol, StartRow) Then Exit Function
+
+    For i = 0 To 11
+        M = 4 + i
+        Y = FiscalYear
+        If M > 12 Then
+            M = M - 12
+            Y = Y + 1
+        End If
+        If S <> "" Then S = S & ", "
+        S = S & "(" & Q(Y & "/" & Format$(M, "00")) & ", " & _
+                Q(列名(StartCol + CLng(Offsets(i))) & StartRow) & ")"
+    Next i
+
+    月別座標一覧 = S
+
+End Function
+
+' 12か月分の座標のCASE式（変更用）
+Private Function 月別座標CASE(ByVal FiscalYear As Long, ByVal StartCoord As String) As String
+
+    Dim Offsets As Variant
+    Dim StartCol As Long
+    Dim StartRow As Long
+    Dim i As Long
+    Dim Y As Long
+    Dim M As Long
+    Dim S As String
+
+    Offsets = Split(MONTH_COL_OFFSETS, ",")
+    If Not 座標分解(StartCoord, StartCol, StartRow) Then Exit Function
+
+    S = "case " & YM_EXPR
+    For i = 0 To 11
+        M = 4 + i
+        Y = FiscalYear
+        If M > 12 Then
+            M = M - 12
+            Y = Y + 1
+        End If
+        S = S & " when " & Q(Y & "/" & Format$(M, "00")) & _
+                " then " & Q(列名(StartCol + CLng(Offsets(i))) & StartRow)
+    Next i
+    S = S & " else output_coordinate end"
+
+    月別座標CASE = S
+
+End Function
+
+' セル番地を列番号と行番号に分ける
+Private Function 座標分解(ByVal Coord As String, ByRef ColNo As Long, ByRef RowNo As Long) As Boolean
+
+    Dim S As String
+    Dim i As Long
+    Dim Letters As String
+    Dim Digits As String
+    Dim Ch As String
+
+    S = UCase$(Replace(Trim$(StrConv(Coord, vbNarrow)), "$", ""))
+    If S = "" Then Exit Function
+
+    For i = 1 To Len(S)
+        Ch = Mid$(S, i, 1)
+        If Ch Like "[A-Z]" Then
+            If Digits <> "" Then Exit Function
+            Letters = Letters & Ch
+        ElseIf Ch Like "#" Then
+            Digits = Digits & Ch
+        Else
+            Exit Function
+        End If
+    Next i
+
+    If Letters = "" Or Digits = "" Or Len(Letters) > 3 Or Len(Digits) > 7 Then Exit Function
+
+    ColNo = 0
+    For i = 1 To Len(Letters)
+        ColNo = ColNo * 26 + (Asc(Mid$(Letters, i, 1)) - Asc("A") + 1)
+    Next i
+    RowNo = CLng(Digits)
+
+    If ColNo < 1 Or ColNo > 16384 Or RowNo < 1 Then Exit Function
+
+    座標分解 = True
+
+End Function
+
+' 列番号 → 列名
+Private Function 列名(ByVal ColNo As Long) As String
+
+    Dim S As String
+    Dim N As Long
+
+    N = ColNo
+    Do While N > 0
+        S = Chr$(Asc("A") + ((N - 1) Mod 26)) & S
+        N = (N - 1) \ 26
+    Loop
+
+    列名 = S
+
+End Function
+
+' 比較用に全角半角・似た記号を揃え、空白・改行を除く（M80と同じ）
+Private Function 比較用項目名(ByVal S As String) As String
+
+    S = StrConv(S, vbNarrow)
+
+    S = Replace(S, ChrW(&H2212), "-")
+    S = Replace(S, ChrW(&H2010), "-")
+    S = Replace(S, ChrW(&H2015), "-")
+    S = Replace(S, ChrW(&H301C), "~")
+
+    S = Replace(S, " ", "")
+    S = Replace(S, ChrW(&H3000), "")
+    S = Replace(S, ChrW(&HA0), "")
+    S = Replace(S, vbTab, "")
+    S = Replace(S, vbCr, "")
+    S = Replace(S, vbLf, "")
+
+    比較用項目名 = S
+
+End Function
+
 ' 使用範囲の最終行・最終列
 Private Function 最終行(ByVal WS As Worksheet) As Long
     With WS.UsedRange
@@ -1231,16 +1243,45 @@ Private Function 見出し列(ByVal WS As Worksheet, ByVal HeaderName As String)
 
 End Function
 
+' 無いシートの一覧（すべてあれば空）
+Private Function シート不足一覧(ByVal Names As Variant) As String
+
+    Dim N As Variant
+    Dim SH As Worksheet
+    Dim Found As Boolean
+    Dim S As String
+
+    For Each N In Names
+        Found = False
+        For Each SH In ThisWorkbook.Worksheets
+            If StrComp(SH.Name, CStr(N), vbTextCompare) = 0 Then
+                Found = True
+                Exit For
+            End If
+        Next SH
+        If Not Found Then S = S & "・" & CStr(N) & vbCrLf
+    Next N
+
+    シート不足一覧 = S
+
+End Function
+
 ' SQLの文字列リテラル
 Private Function Q(ByVal S As String) As String
     Q = "'" & Replace(S, "'", "''") & "'"
 End Function
 
-' セルの値を文字列にする（エラー値は空）
+' セル・値を文字列にする（エラー値は空）
 Private Function CellText(ByVal Cell As Range) As String
-    If IsError(Cell.Value) Then
-        CellText = ""
+    CellText = ValText(Cell.Value)
+End Function
+
+Private Function ValText(ByVal V As Variant) As String
+    If IsError(V) Then
+        ValText = ""
+    ElseIf IsEmpty(V) Or IsNull(V) Then
+        ValText = ""
     Else
-        CellText = Trim$(CStr(Cell.Value))
+        ValText = Trim$(CStr(V))
     End If
 End Function
